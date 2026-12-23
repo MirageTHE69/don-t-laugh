@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Don't Laugh</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="shade"></div>
+
+<div id="film" hidden><div id="black"></div><div id="white"></div><div id="card"></div>
+  <article id="letter" hidden><p>Come up.</p><p>I saved you a seat.</p><small>Pip</small></article>
+  <p id="caption"></p><span id="skip">Press Space to skip</span></div>
+
+<main id="menu">
+  <h1>Don't<br>Laugh</h1>
+  <p class="letter">“Come up. I saved you a seat.”<br><span>Pip</span></p>
+  <form id="play" autocomplete="off">
+    <label>Your name <input id="name" maxlength="14" placeholder="Climber"></label>
+    <fieldset id="chars"><legend>Your climber</legend></fieldset>
+    <p id="bio"></p>
+    <button type="submit" id="create" class="big">Create online room</button>
+    <div class="join"><input id="code" maxlength="5" placeholder="Room code" aria-label="Room code"><button type="button" id="join">Join friends</button></div>
+    <button type="button" id="solo" class="plain">Climb alone</button>
+    <button type="button" id="story" class="plain">Watch the story</button>
+    <p id="error" role="alert"></p>
+    <details><summary>Server address</summary><input id="server" aria-label="Server address" spellcheck="false"></details>
+  </form>
+</main>
+
+<section id="hud" hidden>
+  <div id="room"></div>
+  <ul id="party"></ul>
+  <div id="height"></div>
+  <div id="zone"><b></b><span></span></div>
+  <div id="toast" role="status"></div>
+  <article id="note" hidden><h3></h3><p></p><small></small></article>
+  <p id="speech" hidden></p>
+  <div id="prompt"></div>
+  <div id="pull" class="bar" hidden><i></i></div>
+  <div id="talk" hidden></div>
+  <div id="bars"><div class="bar" id="health"><i></i></div><div class="bar" id="stamina"><i></i></div><div id="noise"><span>Noise</span><div class="bar"><i></i></div></div></div>
+</section>
+
+<section id="pause" class="card" hidden>
+  <h2>Ready to climb?</h2>
+  <div class="cols"><div>
+  <dl>
+    <dt>W A S D</dt><dd>Move</dd><dt>Mouse</dt><dd>Look around</dd>
+    <dt>Hold left click</dt><dd>Grab and climb</dd><dt>Space</dt><dd>Jump (hold for higher), or leap up a wall</dd>
+    <dt>S + Space</dt><dd>Push off a wall backwards</dd>
+    <dt>Shift</dt><dd>Run</dd><dt>E</dt><dd>Give a friend energy. Hold to pull the bell rope</dd>
+    <dt>F</dt><dd>Flashlight</dd><dt>Q</dt><dd>Laugh (Pip will hear it)</dd>
+  </dl>
+  </div><div>
+  <p class="rules">Pip hunts by sound. Stand still and stay silent to lose him, or run to a campfire. Little ghosts hate your flashlight. Jump to shake one off.</p>
+  <label class="mic voice">Voice chat <select id="voice"><option value="off">Off</option><option value="hold">Hold V to talk</option><option value="open">Always on</option></select>
+    <small>Friends near you hear you. Your voice goes straight to them and is never recorded. Headphones work best.</small></label>
+  <label class="mic"><input type="checkbox" id="mic"> Let Pip hear my microphone <small>He only gets the loudness, even when you are not talking to friends.</small></label>
+  <div id="mutes"></div>
+  </div></div>
+  <button id="resume" class="big">Climb</button>
+  <button id="unstick" class="plain">Go back to my campfire</button>
+  <button id="quit" class="plain">Leave the mountain</button>
+</section>
+
+<section id="ending" class="card" hidden>
+  <h2 id="endname"></h2>
+  <p id="endtext"></p>
+  <dl id="stats"></dl>
+  <p class="soon" id="endfound"></p>
+  <button id="again" class="big">Keep exploring</button>
+  <button id="replay" class="plain">Climb again from the village</button>
+  <button id="home" class="plain">Leave the mountain</button>
+</section>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
