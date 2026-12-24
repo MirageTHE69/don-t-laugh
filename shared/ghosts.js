@@ -1,5 +1,7 @@
 // Pip and the little ghosts. The server runs this for online rooms; the game runs it when you climb alone.
 import { heightAt, makeRng, CAMPFIRES, zOf, pOf, pathX, inCave, icicles } from './world.js';
+import { WEB_RANGE } from './web.js';
+import { DAMAGE, PIP_HP, advanceLaunch, resolveSwings } from './combat.js';
 import { createFinale, stepFinale } from './finale.js';
 
 export const ICE_FALL = 1.25; // seconds from the first crack to the ground
@@ -12,10 +14,10 @@ export function createHaunt(seed = 1) {
   const rng = makeRng(seed);
   const at = (p, x) => ({ x, z: zOf(p), y: heightAt(x, zOf(p)) + 1 });
   return {
-    rng, time: 0, final: createFinale(makeRng(seed + 77)),
-    pip: { ...at(70, 0), yaw: 0, mode: 'sleep', t: 0, target: 0, cool: 0, quiet: 0, angle: rng() * 6.28, point: null },
+    rng, swings: new Map(), waves: [], time: 0, final: createFinale(makeRng(seed + 77)),
+    pip: { hp: PIP_HP, ...at(70, 0), yaw: 0, mode: 'sleep', t: 0, target: 0, cool: 0, quiet: 0, angle: rng() * 6.28, point: null },
     ice: icicles.map(() => ({ mode: 'hang', t: 0 })),
-    minis: [30, 54, 78, 106, 137, 152, 196, 224].map((p) => { const h = at(p, pathX(p) + (rng() - 0.5) * (p > 125 && p < 215 ? 3 : 24)); return { ...h, home: h, yaw: 0, mode: 'drift', t: 0, target: 0, cool: 0, angle: rng() * 6.28 }; }),
+    minis: [30, 54, 78, 106, 137, 152, 196, 224].map((p) => { const h = at(p, pathX(p) + (rng() - 0.5) * (p > 125 && p < 215 ? 3 : 24)); return { hp: DAMAGE, ...h, home: h, yaw: 0, mode: 'drift', t: 0, target: 0, cool: 0, angle: rng() * 6.28 }; }),
   };
 }
 function fly(g, to, speed, dt) {
@@ -33,8 +35,30 @@ export function stepHaunt(h, players, dt) {
   const events = []; h.time += dt;
   const alive = players.filter((p) => !p.dead).map((p) => ({ ...p, safe: isSafe(p), echo: inCave(p.x, p.z) ? 1.5 : 1 }));
 
+  for (const g of [h.pip, ...h.minis]) advanceLaunch(g, dt);
   stepFinale(h, players, alive, dt, events);
-  if (h.final.stage === 'ask') return events; // during his game nobody hunts
+  if (h.final.stage === 'ask') {
+    h.swings.clear();
+    h.waves.length = 0;
+    h.pip.hp = PIP_HP;
+    h.pip.launch = null;
+    for (const m of h.minis) { m.hp = DAMAGE; m.launch = null; }
+    return events;
+  }
+  if (!h.pip.hp && h.pip.mode !== 'banished') h.pip.hp = PIP_HP; // bell summons Pip
+  resolveSwings(h, alive, dt, events);
+
+  // One pull per ghost, even if two players hook the same one.
+  function reeled(g, index) {
+    const p = alive.find(p => p.ghost === index && dist(p, g) <= WEB_RANGE + 2);
+    if (!p || g.launch || g.mode === 'sleep') return false;
+    if (g.mode === 'cling') set(g, 'drift');
+    const to = { x: p.x, y: p.y + 1, z: p.z };
+    const gap = dist(g, to) - 1.4;
+    if (gap <= 0) return false;
+    fly(g, to, Math.min(14, gap / dt), dt);
+    return true;
+  }
 
   // Noise shakes icicles loose.
   h.ice.forEach((c, i) => {
@@ -44,8 +68,13 @@ export function stepHaunt(h, players, dt) {
     else if (c.t > 25) { c.mode = 'hang'; c.t = 0; }
   });
 
-  for (const m of h.minis) {
+  for (const [i, m] of h.minis.entries()) {
     m.t += dt; m.cool = Math.max(0, m.cool - dt); m.angle += dt * 0.6;
+    if (m.mode === 'banished') {
+      if (m.t >= 20) { Object.assign(m, m.home, { hp: DAMAGE, cool: 3 }); set(m, 'drift'); }
+      continue;
+    }
+    if (reeled(m, i + 1)) continue;
     const you = alive.find((p) => p.id === m.target);
     if (m.mode !== 'flee' && m.mode !== 'cling') for (const p of alive) {
       const dx = m.x - p.x, dz = m.z - p.z, d = Math.hypot(dx, dz) || 1;
@@ -68,6 +97,15 @@ export function stepHaunt(h, players, dt) {
   }
 
   const g = h.pip; g.t += dt; g.cool = Math.max(0, g.cool - dt);
+  if (g.mode === 'banished') {
+    if (g.t >= 15) { g.hp = PIP_HP; g.cool = 5; set(g, 'watch'); }
+    return events;
+  }
+  if (reeled(g, 0)) return events;
+  if (g.mode === 'stunned') {
+    if (g.t >= 1) { g.quiet = 0; set(g, 'hunt', g.target); }
+    return events;
+  }
   let heard = null, best = 0;
   if (g.cool === 0) for (const p of alive) { const s = p.noise * p.echo * HEARING - dist(p, g); if (!p.safe && s > best) { best = s; heard = p; } }
   const nearest = [...alive].sort((a, b) => dist(a, g) - dist(b, g))[0];
@@ -101,4 +139,4 @@ export function stepHaunt(h, players, dt) {
   return events;
 }
 const q = (v) => Math.round(v * 100) / 100;
-export const packHaunt = (h) => [h.pip, ...h.minis].map((g) => [q(g.x), q(g.y), q(g.z), q(g.yaw), g.mode, g.target]);
+export const packHaunt = (h) => [h.pip, ...h.minis].map((g) => [q(g.x), q(g.y), q(g.z), q(g.yaw), g.mode, g.target, ...(g.launch ? [q(g.launch.progress)] : [])]);

@@ -43,11 +43,19 @@ export class Ghost {
     }
     this.fresh = true;
   }
-  update(t, dt, [x, y, z, yaw, mode]) {
+  update(t, dt, [x, y, z, yaw, mode, , flight]) {
     const p = this.root.position, far = Math.hypot(p.x - x, p.y - y, p.z - z) > 12, k = far || this.fresh ? 1 : 1 - Math.exp(-11 * dt); this.fresh = false;
     p.x += (x - p.x) * k; p.y += (y - p.y) * k; p.z += (z - p.z) * k;
     this.root.rotation.y += Math.atan2(Math.sin(yaw - this.root.rotation.y), Math.cos(yaw - this.root.rotation.y)) * k;
-    this.root.visible = mode !== 'sleep'; this.pose(t, dt, mode);
+    const fading = mode === 'banished';
+    this.root.visible = mode !== 'sleep' && (!fading || flight != null);
+    if (!this.root.visible) this.fresh = true;
+    this.pose(t, dt, mode);
+    if (flight != null) {
+      this.body.rotation.x = -.8 * Math.sin(Math.PI * flight);
+      this.body.rotation.z = .4 * Math.sin(Math.PI * flight);
+      if (fading) this.body.scale.multiplyScalar(1 - THREE.MathUtils.smoothstep(flight, .46, 1));
+    } else if (mode === 'stunned') this.body.rotation.z = .32 + Math.sin(t * 35) * .055;
   }
   pose(t, dt, mode) {
     t += this.seed; const mad = mode === 'hunt' || mode === 'scare', fun = mode === 'laugh' || mode === 'cling', k = 1 - Math.exp(-9 * dt), to = (o, a, v) => { o[a] += (v - o[a]) * k; };

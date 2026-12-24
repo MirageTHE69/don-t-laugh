@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { clearRockIndex, indexRocks } from './cliff.js';
 import * as W from '../shared/world.js';
 import { rich, noiseTex, uTime, uWind } from './material.js';
 
@@ -102,25 +103,32 @@ function instanced(geo, m, items, place, cast = true) {
 }
 // The same, but in small groups: full detail near you, a simple version far away, or nothing at all.
 const groups = [];
-function spread(scene, geo, m, items, place, cast, { size = 16, near = 1e9, low = null } = {}) {
+function spread(scene, geo, m, items, place, cast, { size = 16, near = 1e9, low = null, solidRock = false, tree = false } = {}) {
   const cells = new Map(); for (const t of items) { const k = Math.floor(W.pOf(t.z) / size) + (t.x > 0 ? 0.5 : 0); (cells.get(k) ?? cells.set(k, []).get(k)).push(t); }
-  for (const list of cells.values()) { const full = instanced(geo, m, list, place, cast), far = low && instanced(low, m, list, place, false); scene.add(full); if (far) scene.add(far); const c = full.boundingSphere; groups.push({ full, far, solid: m, clear: m.userData.clear, r: c.radius, near: near + c.radius * 0.6, x: c.center.x, y: c.center.y, z: c.center.z }); }
+  for (const list of cells.values()) {
+    const full = instanced(geo, m, list, place, cast), far = low && instanced(low, m, list, place, false);
+    if (tree) {
+      full.userData.trees = list;
+      if (far) far.userData.trees = list;
+    }
+    if (solidRock) indexRocks(full); scene.add(full); if (far) scene.add(far); const c = full.boundingSphere; groups.push({ full, far, solid: m, clear: m.userData.clear, r: c.radius, near: near + c.radius * 0.6, x: c.center.x, y: c.center.y, z: c.center.z }); }
 }
 function detail(cam) { for (const g of groups) { const far = Math.hypot(g.x - cam.x, g.y - cam.y, g.z - cam.z), on = far < g.near; g.full.visible = on; if (g.clear) g.full.material = far < g.r + 5 ? g.clear : g.solid; if (g.far) g.far.visible = !on; } }
 
 function forest(scene) {
+  clearRockIndex();
   const rng = W.makeRng(88), live = W.trees.filter((t) => !t.dead), dead = W.trees.filter((t) => t.dead);
   const leaf = (code) => rich('#ffffff', { vertexColors: true, side: THREE.DoubleSide, bump: 1.3, scale: 2.6, streak: 0.5, grain: 0.75, snow: 0.34, sway: 0.0035, rim: 0.2, code }), wood = (code) => rich('#4d4038', { bump: 1.2, scale: 1.4, streak: 0.22, grain: 0.5, snow: 0.35, sway: 0.0022, rim: 0.22, code });
   // Trees between the camera and your climber get a soft round window, so you always see yourself. Only close trees pay for it.
   const fade = '{ float zz = vViewPosition.z, hide = max(smoothstep(.62, .34, length(vViewPosition.xy) / max(zz, .01)) * step(zz, 4.7), smoothstep(1.5, .9, zz)); if (hide > fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(.06711, .00584)))) + .001) discard; }', needles = leaf(''), bark = wood(''); needles.userData.clear = leaf(fade); bark.userData.clear = wood(fade);
-  [11, 12].forEach((s, i) => spread(scene, pineGeo(s), needles, live.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y - 0.1, t.z); d.rotation.set(Math.sin(t.rot) * 0.05, t.rot, 0); d.scale.set(t.s, t.s * (1 + Math.sin(t.rot * 7) * 0.13), t.s); }, true, { near: 24, low: pineGeo(s, true) }));
-  [21, 34, 55].forEach((s, i) => spread(scene, branches(s, 3), bark, dead.filter((_, k) => k % 3 === i), (d, t) => { d.position.set(t.x, t.y, t.z); d.rotation.set(Math.sin(t.rot) * 0.1, t.rot, Math.cos(t.rot) * 0.1); d.scale.setScalar(t.s * 1.15); }, true, { near: 24, low: branches(s, 3, true) }));
+  [11, 12].forEach((s, i) => spread(scene, pineGeo(s), needles, live.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y - 0.1, t.z); d.rotation.set(Math.sin(t.rot) * 0.05, t.rot, 0); d.scale.set(t.s, t.s * (1 + Math.sin(t.rot * 7) * 0.13), t.s); }, true, { tree: true, near: 24, low: pineGeo(s, true) }));
+  [21, 34, 55].forEach((s, i) => spread(scene, branches(s, 3), bark, dead.filter((_, k) => k % 3 === i), (d, t) => { d.position.set(t.x, t.y, t.z); d.rotation.set(Math.sin(t.rot) * 0.1, t.rot, Math.cos(t.rot) * 0.1); d.scale.setScalar(t.s * 1.15); }, true, { tree: true, near: 24, low: branches(s, 3, true) }));
   const stone = rich('#6a6872', { flatShading: true, bump: 0.9, scale: 0.8, grain: 0.35, snow: 0.8, rim: 0.12 });
-  [5, 6].forEach((s, i) => spread(scene, rockGeo(s, 3), stone, W.rocks.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y + t.s * 0.2, t.z); d.rotation.set(0, t.rot, 0); d.scale.set(t.s * 1.05, t.s * 0.95, t.s * 1.05); }, true, { near: 22, low: rockGeo(s, 1) }));
+  [5, 6].forEach((s, i) => spread(scene, rockGeo(s, 3), stone, W.rocks.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y + t.s * 0.2, t.z); d.rotation.set(0, t.rot, 0); d.scale.set(t.s * 1.05, t.s * 0.95, t.s * 1.05); }, true, { solidRock: true, near: 22, low: rockGeo(s, 1) }));
   // Broken slabs give the cliffs a craggy edge.
   const slabs = [];
   for (let n = 0; n < 14000 && slabs.length < 780; n++) { const x = (rng() - 0.5) * 80, z = W.zOf(36 + rng() * 206), g = W.gradAt(x, z); const p = W.pOf(z); if (g.s > 2.2 && !W.inCave(x, z) && (p < 123 || p > 172) && (p < 181 || p > 215)) slabs.push({ x, z, y: W.heightAt(x, z), a: Math.atan2(g.gx, g.gz), s: 0.5 + rng() ** 2 * 1.7, r: rng() }); }
-  spread(scene, rockGeo(9, 2, 12), rich('#47464f', { flatShading: true, bump: 1, scale: 0.5, grain: 0.4, snow: 0.6, rim: 0.12 }), slabs, (d, t) => { d.position.set(t.x + Math.sin(t.a) * 0.22 * t.s, t.y + 0.1, t.z + Math.cos(t.a) * 0.22 * t.s); d.rotation.set(-0.25, t.a, (t.r - 0.5) * 1.2, 'YXZ'); d.scale.set(t.s * 1.15, t.s * 1.05, 0.3 + t.s * 0.3); }, false, { near: 18, low: rockGeo(9, 1, 12) });
+  spread(scene, rockGeo(9, 2, 12), rich('#47464f', { flatShading: true, bump: 1, scale: 0.5, grain: 0.4, snow: 0.6, rim: 0.12 }), slabs, (d, t) => { d.position.set(t.x + Math.sin(t.a) * 0.22 * t.s, t.y + 0.1, t.z + Math.cos(t.a) * 0.22 * t.s); d.rotation.set(-0.25, t.a, (t.r - 0.5) * 1.2, 'YXZ'); d.scale.set(t.s * 1.15, t.s * 1.05, 0.3 + t.s * 0.3); }, false, { solidRock: true, near: 18, low: rockGeo(9, 1, 12) });
   spread(scene, iceSpike(0.11, 1.3), iceMat(), slabs.filter((t) => W.pOf(t.z) > 108), (d, t) => { d.position.set(t.x - Math.sin(t.a) * 0.32, t.y + 0.1, t.z - Math.cos(t.a) * 0.32); d.scale.set(1, 0.5 + t.r, 1); }, false, { near: 40 });
   // Pebbles, dry grass and small bushes on the floor.
   const pebbles = [], tufts = [], camps = W.CAMPFIRES;
@@ -263,9 +271,9 @@ function sky(scene) {
 const soft = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, '#fff'); r.addColorStop(0.35, 'rgba(255,255,255,.55)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(cv); })();
 // Small bursts of snow, dust or ice.
 class Dust {
-  constructor(scene, n = 260) {
+  constructor(scene, n = 260, size = .55) {
     this.n = n; this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.d = new Float32Array(n * 4); this.l = new Float32Array(n); this.i = 0; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(this.p, 3)); g.setAttribute('d', new THREE.BufferAttribute(this.d, 4));
-    this.o = new THREE.Points(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { m: { value: soft } }, vertexShader: 'attribute vec4 d; varying vec4 c; void main(){ c=d; vec4 v=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*v; gl_PointSize=min(240.,520.*(1.1-d.a*.5)*.55/-v.z); }', fragmentShader: 'uniform sampler2D m; varying vec4 c; void main(){ gl_FragColor=vec4(c.rgb,texture2D(m,gl_PointCoord).r*c.a*.5); }' })); this.o.frustumCulled = false; scene.add(this.o);
+    this.o = new THREE.Points(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { m: { value: soft }, size: { value: size } }, vertexShader: 'uniform float size; attribute vec4 d; varying vec4 c; void main(){ c=d; vec4 v=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*v; gl_PointSize=min(240.,520.*(1.1-d.a*.5)*size/-v.z); }', fragmentShader: 'uniform sampler2D m; varying vec4 c; void main(){ gl_FragColor=vec4(c.rgb,texture2D(m,gl_PointCoord).r*c.a*.5); }' })); this.o.frustumCulled = false; scene.add(this.o);
   }
   burst(x, y, z, n, speed, [r, g, b], up = 1) { for (let q = 0; q < n; q++) { const i = this.i = (this.i + 1) % this.n, a = Math.random() * 6.28, s = speed * (0.3 + Math.random()); this.p.set([x + Math.cos(a) * 0.15, y + 0.08, z + Math.sin(a) * 0.15], i * 3); this.v.set([Math.cos(a) * s, up * s * (0.3 + Math.random()), Math.sin(a) * s], i * 3); this.d.set([r, g, b, 0.9], i * 4); this.l[i] = 1; } }
   update(dt) { for (let i = 0; i < this.n; i++) { const k = i * 3; if (this.l[i] <= 0) { this.d[i * 4 + 3] = 0; continue; } this.l[i] -= dt * 1.5; const f = Math.exp(-2.6 * dt); this.v[k] *= f; this.v[k + 1] = this.v[k + 1] * f - 1.6 * dt; this.v[k + 2] *= f; for (let a = 0; a < 3; a++) this.p[k + a] += this.v[k + a] * dt; this.d[i * 4 + 3] = Math.max(0, this.l[i]) * 0.9; } this.o.geometry.attributes.position.needsUpdate = this.o.geometry.attributes.d.needsUpdate = true; }
@@ -280,7 +288,7 @@ export function buildScenery(scene) {
   let dark = 0, drift = 0, past = 0, dawn = 0; const moon = new THREE.DirectionalLight('#a9c8ff', M.m);
   moon.castShadow = true; moon.shadow.mapSize.set(1536, 1536); moon.shadow.bias = -0.0006; moon.shadow.normalBias = 0.05; moon.shadow.radius = 2.5; Object.assign(moon.shadow.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 150 }); scene.add(moon, moon.target);
   terrain(scene); forest(scene); const { loose, rags, pages } = places(scene), falls = new Map(), yard = village(scene); const pebble = rockGeo(14, 2, 6);
-  const fires = W.CAMPFIRES.map((c) => campfire(scene, c, pebble)), bell = bellTower(scene), dome = sky(scene), dust = new Dust(scene);
+  const fires = W.CAMPFIRES.map((c) => campfire(scene, c, pebble)), bell = bellTower(scene), dome = sky(scene), dust = new Dust(scene), sparks = new Dust(scene, 320, .074);
   const fireLights = [0, 1].map(() => { const l = new THREE.PointLight('#ff9248', 20, 26, 1.15); scene.add(l); return l; });
   // Banks of mist between the trees and over the edges.
   const banks = Array.from({ length: 16 }, (_, i) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: soft, color: '#5c7a90', transparent: true, opacity: 0.09, depthWrite: false, fog: false })); s.scale.set(17 + (i % 4) * 5, 4.5 + (i % 3) * 1.6, 1); s.userData = { a: i * 2.4, r: 9 + (i % 5) * 5, v: 0.3 + (i % 3) * 0.2 }; scene.add(s); return s; });
@@ -289,7 +297,7 @@ export function buildScenery(scene) {
 
   let ring = 0, ringK = 0.13; const mood = { m: M.m, d: M.d, s: 1.5 };
   return {
-    fires, bell, dome, dust, moon, soft,
+    fires, bell, dome, dust, sparks, moon, soft,
     // 1974, when people still lived here.
     setPast(v) { past = v; uLit.value = v; yard.visible = !v; pages.forEach((p) => { p.parent.visible = !v; }); dome.warm.value = v * 0.75; },
     setDawn(v) { dawn = v; dome.dawn.value = v; moon.color.set(v ? '#ffc08a' : '#a9c8ff'); },
@@ -308,7 +316,7 @@ export function buildScenery(scene) {
         else { m.visible = true; m.position.set(c.x, c.y + 0.1, c.z); m.scale.setScalar(1); falls.delete(i); }
       }
       drift += wind * dt * 5; rags.forEach((r, i) => { const w = Math.abs(wind) / 2.7, to = wind < 0 ? Math.PI : 0; r.rotation.y += (to - r.rotation.y) * Math.min(1, dt * 6) * (w > 0.1 ? 1 : 0); r.rotation.z = -1.25 * (1 - w) + Math.sin(t * (4 + w * 16) + i) * (0.06 + w * 0.08); });
-      detail(cam); dome.g.position.copy(cam); moon.target.position.set(Math.round(focus.x), Math.round(focus.y), Math.round(focus.z)); moon.position.copy(moon.target.position).add({ x: -34, y: 62, z: 24 }); dust.update(dt);
+      detail(cam); dome.g.position.copy(cam); moon.target.position.set(Math.round(focus.x), Math.round(focus.y), Math.round(focus.z)); moon.position.copy(moon.target.position).add({ x: -34, y: 62, z: 24 }); dust.update(dt); sparks.update(dt);
       fires.forEach((f, i) => { const c = W.CAMPFIRES[i], on = Math.hypot(c.x - cam.x, c.z - cam.z) < 70; f.g.visible = on; });
       const near = lamps.sort((a, b) => Math.hypot(a.x - focus.x, a.y - focus.y, a.z - focus.z) - Math.hypot(b.x - focus.x, b.y - focus.y, b.z - focus.z));
       fireLights.forEach((l, i) => { const n = near[i], j = n.fire ? 0.05 : 0; l.position.set(n.x + Math.sin(t * 11) * j, n.y + Math.sin(t * 17) * j, n.z + Math.cos(t * 13) * j); l.color.copy(n.color); l.intensity = n.fire ? 15 + Math.sin(t * 13 + i) * 1.8 + Math.sin(t * 29) * 1.3 + Math.sin(t * 5.3) * 1.5 : 13 + Math.sin(t * 1.5 + i) * 2; });

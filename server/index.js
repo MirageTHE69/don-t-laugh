@@ -6,11 +6,16 @@ import { randomInt } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { heightAt } from '../shared/world.js';
 import { packFinale } from '../shared/finale.js';
+import { startPunch, PUNCH_TIME, smash, CHARGE_MS, POWER_COST, RESET, swingStart, nextCut, recovery, startSwing } from '../shared/combat.js';
+import { validPoint } from '../shared/web.js';
+import { advanceMask, tossMask, withinReach } from '../shared/mask.js';
+import { SWORD, canCarry } from '../shared/backpack.js';
 import { createHaunt, stepHaunt, packHaunt } from '../shared/ghosts.js';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary' };
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const CHARS = ['bruno', 'mina', 'gogo', 'tara'];
 const ANIMS = ['idle', 'walk', 'run', 'jump', 'fall', 'climb', 'hang', 'tumble', 'dead', 'brace', 'mantle', 'pull'];
@@ -20,7 +25,7 @@ if (process.env.TURN_URL) ICE.push({ urls: process.env.TURN_URL.split(','), user
 export const MAX_PLAYERS = 4;
 const MAX_ROOMS = 100, MAX_CLIENTS = 300, IDLE_MS = 45e3; // IDLE: connected but never joined a room
 
-export function startServer(port = 8787) {
+export function startServer(port = 8787, host) {
   const rooms = new Map();
   let nextId = 1;
 
@@ -47,11 +52,20 @@ export function startServer(port = 8787) {
   const all = (room, m, except) => { for (const p of room.players.values()) if (p !== except) send(p.ws, m); };
   const card = (p) => ({ id: p.id, name: p.name, char: p.char, slot: p.slot, s: p.s });
 
+  function giveMask(room, owner) {
+    room.mask = { owner };
+    all(room, { t:'mask', mask:room.mask });
+  }
+
   function leave(ws) {
     const { room, player } = ws;
     if (!room) return;
+    room.haunt.swings.delete(player.id);
+    room.haunt.waves = room.haunt.waves.filter(w => w.id !== player.id);
     room.players.delete(player.id); ws.room = ws.player = null; ws.since = Date.now();
     all(room, { t: 'left', id: player.id });
+    if (room.mask.owner === player.id || room.mask.drop?.from === player.id)
+      giveMask(room, room.players.keys().next().value);
     if (!room.players.size) room.emptySince = Date.now();
   }
   function enter(ws, room, m) {
@@ -61,8 +75,49 @@ export function startServer(port = 8787) {
     const player = { id: nextId++, ws, name, slot, char: CHARS.includes(m.char) ? m.char : CHARS[slot], s: null, helpAt: 0, laughAt: 0 };
     ws.room = room; ws.player = player; ws.since = Date.now();
     all(room, { t: 'joined', p: card(player) });
+    if (!room.players.size) room.mask = { owner:player.id };
     room.players.set(player.id, player); room.emptySince = 0;
-    send(ws, { t: 'welcome', id: player.id, slot, code: room.code, ice: ICE, players: [...room.players.values()].filter((p) => p !== player).map(card) });
+    send(ws, { t: 'welcome', mask:room.mask, id: player.id, slot, code: room.code, ice: ICE, players: [...room.players.values()].filter((p) => p !== player).map(card) });
+  }
+  // Only accept a live actor near the reported hit in this room. Allow for
+  // interpolation while the target is moving at reel speed.
+  function webTarget(room, p, target) {
+    if (!p.anchor || !target || p.s[6] <= 0 || !['idle','walk','run','jump','fall'].includes(p.s[4])) return null;
+    const { x, y, z } = p.anchor;
+    const near = (a, b, c) => Math.hypot(x-a, y-b, z-c) <= 4 && validPoint({ x:a, y:b, z:c }, ...p.s.slice(0, 3), 1);
+    const friend = room.players.get(target.player);
+    if (friend && friend !== p && friend.s && friend.s[4] !== 'dead' && near(friend.s[0], friend.s[1]+1, friend.s[2]))
+      return { player: friend.id };
+    const i = target.ghost;
+    if (!Number.isInteger(i) || i < 0) return null;
+    const g = i === 0 ? room.haunt.pip : room.haunt.minis[i-1];
+    return g && !['sleep','banished','ask'].includes(g.mode) && near(g.x,g.y,g.z) ? { ghost: i } : null;
+  }
+  function sendSmash(ws, drop = 0) {
+    const players = [...ws.room.players.values()].filter(q => q.s).map(({ id, s }) =>
+      ({ id, x:s[0], y:s[1], z:s[2], dead:s[4] === 'dead' }));
+    const events = smash(ws.room.haunt, players.find(q => q.id === ws.player.id), players, drop);
+    all(ws.room, {t:'smash', events});
+  }
+
+  // Calculate power from airborne snapshots, never a client-supplied damage value.
+  function trackDive(ws, m, prev) {
+    const p = ws.player, [x,y,z,,anim] = p.s;
+    const now = Date.now();
+    const paid = prev?.[6] >= POWER_COST && prev[6] - p.s[6] >= POWER_COST - 1;
+    if (now - p.webAt > 600) { p.peak = null; p.diving = false; }
+    if (p.giant && ['jump','fall'].includes(anim)) {
+      p.peak = Math.max(p.peak ?? y, y);
+      p.diving = m.diving === true && (p.diving || paid);
+      return;
+    }
+    if (p.giant && m.impact === true && p.peak != null && (p.diving || paid) &&
+        ['idle','walk','run','brace'].includes(anim) && Math.abs(y-heightAt(x,z)) < .45 &&
+        now - (p.smashAt || 0) >= 400) {
+      p.smashAt = now;
+      sendSmash(ws, p.peak-y);
+    }
+    p.peak = null; p.diving = false;
   }
   const handlers = {
     create(ws, m) {
@@ -79,11 +134,87 @@ export function startServer(port = 8787) {
       leave(ws); enter(ws, room, m);
     },
     leave,
+    mask(ws, m) {
+      const {room,player:p}=ws;
+      if (!p?.s || p.giant || !canCarry(p.s[4]) || room.haunt.final.stage!=='ring') return;
+      const {owner,drop}=room.mask;
+      if (m.action==='take' && drop?.landed && withinReach(drop,p.s[0],p.s[1],p.s[2])) {
+        giveMask(room,p.id);
+      } else if (m.action==='throw' && owner===p.id && Number.isFinite(m.yaw)) {
+        p.masked=false;
+        p.anchor=p.target=null;
+        room.mask={drop:tossMask(p.id,p.s[0],p.s[1],p.s[2],m.yaw)};
+        all(room,{t:'mask',mask:room.mask});
+      }
+    },
     s(ws, m) {
       if (!ws.player || !Array.isArray(m.s) || m.s.length !== 9) return;
       const [x, y, z, yaw, anim, light, stamina, noise, look] = m.s;
       if (![x, y, z, yaw, stamina, noise, look].every(Number.isFinite) || Math.abs(x) > 500 || Math.abs(y) > 2000 || Math.abs(z) > 500 || !ANIMS.includes(anim)) return;
+      const previous = ws.player.s;
       ws.player.s = [x, y, z, yaw, anim, light ? 1 : 0, Math.max(0, Math.min(100, Math.round(stamina))), Math.max(0, Math.min(1, noise)), look];
+      const giant = m.giant === true && anim !== 'dead';
+      if (giant !== !!ws.player.giant) ws.player.charging = null;
+      ws.player.giant = giant;
+      ws.player.masked = !giant && m.masked === true && ws.room.mask.owner === ws.player.id;
+      const a = m.anchor;
+      ws.player.anchor = ws.player.masked && validPoint(a, x, y, z, 1)
+        ? { x: a.x, y: a.y, z: a.z } : null;
+      ws.player.target = webTarget(ws.room, ws.player, m.target);
+      trackDive(ws, m, previous);
+      ws.player.webAt = Date.now();
+      if (!ws.player.target && (m.target || !['jump', 'fall'].includes(anim))) ws.player.anchor = null;
+      if (!giant && ws.player.anchor === null && m.item === SWORD && canCarry(anim)) ws.player.s.push(SWORD);
+      else {
+        if (!giant || !['idle','walk','run'].includes(anim) || !ws.room.haunt.swings.get(ws.player.id)?.hand)
+          ws.room.haunt.swings.delete(ws.player.id);
+        ws.player.stage = -1;
+        if (!giant || !['idle','walk','run'].includes(anim)) ws.player.charging = null;
+      }
+    },
+    charge(ws, m) {
+      const p = ws.player;
+      if (!p) return;
+      if (!m.active) p.charging = null;
+      else if ((p.s?.[9] === SWORD || (p.giant && ['idle','walk','run'].includes(p.s[4]))) && p.s[6] >= POWER_COST && ws.room.haunt.final.stage === 'ring')
+        p.charging = Date.now();
+    },
+    smash(ws) {
+      const p = ws.player, now = Date.now();
+      if (!p?.giant || !p.charging || p.s[6] < POWER_COST || ws.room.haunt.final.stage !== 'ring') return;
+      const held = now - p.charging;
+      if (held < CHARGE_MS - 90 || held > CHARGE_MS + 1500 || now - (p.smashAt || 0) < 1100) return;
+      p.charging = null; p.smashAt = now; p.s[6] -= POWER_COST;
+      sendSmash(ws);
+    },
+    punch(ws, m) {
+      const p = ws.player, now = Date.now();
+      if (!p?.giant || p.charging || !['idle','walk','run'].includes(p.s[4]) ||
+          now - (p.punchAt || 0) < PUNCH_TIME*1000 - 45 || now - (p.smashAt || 0) < 400) return;
+      const hand = m.hand === -1 ? -1 : 1;
+      if (!startPunch(ws.room.haunt, p.id, hand, Math.min(.2, (now-ws.room.at)/1000))) return;
+      p.punchAt = now;
+      all(ws.room, { t:'punch', id:p.id, hand }, p);
+    },
+    attack(ws, m) {
+      const p = ws.player;
+      const now = Date.now();
+      const gap = (now - (p?.attackAt ?? 0)) / 1000;
+      if (p?.s?.[9] !== SWORD || gap < recovery(p.stage) - swingStart(p.stage) - .055) return;
+      // Allow a little jitter at both ends of the input window.
+      const next = gap <= RESET + .1 ? nextCut(p.stage) : 0;
+      const held = p.charging == null ? 0 : now - p.charging;
+      p.charging = null;
+      let stage = m.stage === next ? next : 0;
+      if (m.stage === 2) {
+        if (held < CHARGE_MS - 90 || held > CHARGE_MS + 1500 || p.s[6] < POWER_COST) return;
+        stage = 2;
+      }
+      if (!startSwing(ws.room.haunt, p.id, Math.min(.2, (now - ws.room.at) / 1000), stage)) return;
+      if (stage === 2) p.s[6] -= POWER_COST;
+      p.attackAt = now;
+      p.stage = stage;
+      all(ws.room, { t: 'attack', id: p.id, stage }, p);
     },
     laugh(ws) {
       if (!ws.player || Date.now() - ws.player.laughAt < 1200) return;
@@ -123,10 +254,31 @@ export function startServer(port = 8787) {
       for (const room of rooms.values()) {
         const dt = Math.min(0.2, (now - room.at) / 1000); room.at = now;
         const ps = [...room.players.values()].filter((p) => p.s); if (!ps.length) continue;
-        const events = stepHaunt(room.haunt, ps.map(({ id, laughAt, s }) => ({
-          id, x: s[0], y: s[1], z: s[2], yaw: s[3], dead: s[4] === 'dead', jumping: s[4] === 'jump', pull: s[4] === 'pull', light: s[5], noise: now - laughAt < 1200 ? 1 : s[7], look: s[8],
+        const drop=room.mask.drop;
+        if (drop) {
+          const landed=drop.landed;
+          const receiver=advanceMask(drop,dt,ps);
+          if (receiver!=null) giveMask(room,receiver);
+          else if (!landed && drop.landed) all(room,{t:'mask',mask:room.mask});
+        }
+        for (const p of ps) {
+          if (!p.target) continue;
+          if (now - p.webAt > 250 || !webTarget(room, p, p.target)) p.target = p.anchor = null;
+        }
+        const events = stepHaunt(room.haunt, ps.map(({ id, laughAt, s, target, giant }) => ({
+          ghost: target?.ghost,
+          id, giant: giant && ['idle','walk','run'].includes(s[4]), armed: s[9] === SWORD, x: s[0], y: s[1], z: s[2], yaw: s[3], dead: s[4] === 'dead', jumping: s[4] === 'jump', pull: s[4] === 'pull', light: s[5], noise: now - laughAt < 1200 ? 1 : s[7], look: s[8],
         })), dt);
-        all(room, { t: 'w', p: ps.map((p) => [p.id, ...p.s]), g: packHaunt(room.haunt), f: packFinale(room.haunt), ...(events.length && { e: events }) });
+        all(room, { t: 'w', p: ps.map(p => {
+          if (p.charging && (now - p.charging > CHARGE_MS + 1500 || p.s[6] < POWER_COST || room.haunt.final.stage !== 'ring')) p.charging = null;
+          const row = [p.id, ...p.s];
+          if (p.charging) row[11] = Math.min(1, (now - p.charging) / CHARGE_MS);
+          if (p.masked) { row[12] = true; row[13] = p.anchor; }
+          if (p.target?.player) row[14] = p.target.player;
+          if (p.giant) row[15] = true;
+          if (p.diving) row[16] = true;
+          return row;
+        }), g: packHaunt(room.haunt), f: packFinale(room.haunt), ...(events.length && { e: events }) });
       }
     }, 66),
     setInterval(() => { for (const ws of wss.clients) ws.tokens = 90; }, 1000),
@@ -137,7 +289,7 @@ export function startServer(port = 8787) {
   ];
   return new Promise((ok, fail) => {
     server.once('error', fail);
-    server.listen(port, () => ok({
+    server.listen(port, host, () => ok({
       port: server.address().port, rooms,
       close: () => { timers.forEach(clearInterval); wss.clients.forEach((c) => c.terminate()); wss.close(); return new Promise((r) => server.close(r)); },
     }));

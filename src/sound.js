@@ -112,7 +112,37 @@ export function music(dt, danger, mode = 'climb') {
 let hum = 0;
 
 export const sfx = {
+  webcast() {
+    hiss(4200, .14, .32, { to: 650, q: 2 });
+    tone(820, 185, .19, .18, { at: .025 });
+  },
+  impact(pos) {
+    const [v, pan] = place(pos);
+    if (pos.finisher || pos.punch) {
+      tone(155, 42, .36, .52 * v, { pan, send: .35 });
+      hiss(420, .26, .72 * v, { type: 'lowpass', to: 80, pan });
+    }
+    hiss(1150, .12, .64 * v, { to: 125, pan });
+    hiss(3900, .32, .21 * v, { to: 1800, q: 7, pan, send: .6 });
+  },
+  punch(pos = null) {
+    const [v, pan] = place(pos);
+    hiss(850, .18, .58*v, { attack:.065, to:110, pan });
+  },
+  slash(pos = null, stage = 0) {
+    const [v, pan] = place(pos);
+    if (stage === 2) {
+      tone(310, 890, .11, .16 * v, { pan, send: .45 });
+      tone(135, 32, .54, .62 * v, { at: .16, pan, send: .42 });
+      hiss(650, .5, .8 * v, { at: .15, type: 'lowpass', to: 70, pan });
+    }
+    const [from, to] = [[2700, 390], [560, 3200], [1900, 155]][stage];
+    hiss(from, stage === 2 ? .32 : .24, .44 * v, { at: stage === 2 ? .03 : .18, attack: .08, to, pan });
+  },
   grab: () => { hiss(1300, 0.05, 0.3, { q: 1.5 }); hiss(300, 0.08, 0.3, { type: 'lowpass' }); }, jump: () => { effort('u', 1.25, 1.6, 0.13, 0.12); hiss(700, 0.12, 0.12, { attack: 0.03, to: 1500 }); }, leap: () => { effort('a', 1.3, 1.9, 0.2, 0.2); hiss(600, 0.2, 0.18, { attack: 0.04, to: 2000 }); },
+  grow: on => { tone(on ? 55 : 185, on ? 185 : 55, .75, .33); hiss(470, .65, .4, { to: on ? 1800 : 110 }); },
+  dive: () => { tone(290, 48, .3, .32); hiss(1600,.26,.42,{to:180}); },
+  smash: n => { tone(120, 26, .68, .8*n); hiss(260, .56, 1.4*n, { type: 'lowpass' }); hiss(2600, .26, .28*n); },
   land: () => { hiss(170, 0.2, 0.9, { type: 'lowpass' }); hiss(1500, 0.12, 0.22); effort('m', 1.1, 0.8, 0.12, 0.14); }, top: () => { effort('e', 1.0, 1.35, 0.3, 0.16); hiss(900, 0.22, 0.2, { attack: 0.06 }); }, slip: () => { effort('a', 1.6, 2.1, 0.25, 0.25); hiss(2400, 0.25, 0.25, { to: 900 }); },
   hurt: () => { hiss(210, 0.25, 1, { type: 'lowpass' }); effort('a', 1.9, 0.9, 0.42, 0.4); }, died: () => { effort('a', 2.3, 0.7, 1.3, 0.4); tone(110, 38, 1.8, 0.4); }, respawn: () => hiss(700, 1, 0.12, { attack: 0.5, to: 1500 }),
   exhausted: () => { effort('a', 1.2, 0.8, 0.5, 0.25); hiss(1200, 0.5, 0.16, { at: 0.5, attack: 0.2 }); }, pant: (v = 1) => { hiss(1500, 0.32, 0.075 * v, { attack: 0.14, to: 2300 }); hiss(1100, 0.4, 0.09 * v, { at: 0.42, attack: 0.1, to: 700 }); }, fall: () => effort('a', 2.2, 2.7, 1.1, 0.34),

@@ -10,7 +10,7 @@
     "start": "node server/index.js",
     "bot": "node tools/bot.js",
     "desktop": "vite build --outDir desktop/dist && npm --prefix desktop start",
-    "test": "node --test test/",
+    "test": "node --test",
     "desktop:live": "vite build --mode desktop --outDir desktop/dist && npm --prefix desktop start"
   },
   "dependencies": {

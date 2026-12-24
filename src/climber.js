@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { ClimbCycle } from './climb-cycle.js';
+import { CliffContact } from './cliff.js';
+import { Hulk, loadHulk } from './hulk.js';
+import { BrunoMotion, loadBruno } from './bruno.js';
 import { sculpt } from './sculpt.js';
 import { rich } from './material.js';
 import { heightAt, gradAt } from '../shared/world.js';
@@ -79,7 +83,9 @@ export class Climber {
     const c = CHARS[char] ?? EXTRAS[char] ?? CHARS.bruno; this.root = new THREE.Group(); this.scale = c.kid ? 0.66 : 1;
     this.bones = Array.from({ length: 11 }, () => new THREE.Bone()); const B = this.bones; this.rest = [];
     const put = (i, parent, [x, y, z], from = [0, 0, 0]) => { B[i].position.set(x - from[0], y - from[1], z - from[2]); parent.add(B[i]); };
-    this.body = new THREE.Group(); this.body.scale.setScalar(this.scale); this.root.add(this.body); put(HIPS, this.body, REST[0]); put(CHEST, B[HIPS], REST[1], REST[0]); put(HEAD, B[CHEST], REST[2], REST[1]);
+    this.contact = new CliffContact();
+    this.frame = new THREE.Group(); this.root.add(this.frame);
+    this.body = new THREE.Group(); this.body.scale.setScalar(this.scale); this.frame.add(this.body); put(HIPS, this.body, REST[0]); put(CHEST, B[HIPS], REST[1], REST[0]); put(HEAD, B[CHEST], REST[2], REST[1]);
     [-1, 1].forEach((s, i) => {
       put(SH[i], B[CHEST], shoulder(s), REST[1]); B[SH[i]].rotation.z = s * SPLAY; B[EL[i]].position.set(0, -UPPER, 0); B[SH[i]].add(B[EL[i]]);
       const hx = s * 0.1 * Math.max(1, c.belly * 0.92); put(TH[i], B[HIPS], [hx, HIP_Y - 0.02, 0], REST[0]); B[KN[i]].position.set(0, -THIGH, 0); B[TH[i]].add(B[KN[i]]);
@@ -100,6 +106,15 @@ export class Climber {
     if (name) this.root.add(this.tag = nameTag(name, c.color ?? '#fff'));
     Object.assign(this, { phase: 0, laugh: 0, talk: 0, reach: 0, squash: 0, anim: 'idle', blink: 2, speed: 0, turn: 0, lastYaw: 0, last: V(), vel: V(), seen: false, limbs: null, rag: null, mood: null, look: 0, seed: Math.random() * 9 });
     this.T = B.map((b) => b.quaternion.clone()); this.hipT = V();
+    if (char === 'bruno') {
+      loadBruno().then(asset => {
+        if (this.disposed) return;
+        this.motion = new BrunoMotion(asset);
+        this.frame.add(this.motion.model);
+        // Keep the procedural skeleton for physics, without rendering it.
+        this.body.visible = false;
+      }).catch(error => console.warn('Using the original Bruno model', error));
+    }
   }
 
   // Turn a bone so it points along a world direction, keeping the twist of its planned pose.
@@ -120,7 +135,12 @@ export class Climber {
     this.speed = Math.hypot(this.vel.x, this.vel.z); let dy = root.rotation.y - this.lastYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); this.lastYaw = root.rotation.y; this.turn += (dy / dt - this.turn) * damp(8, dt);
     if (anim !== this.anim) { if (['jump', 'fall'].includes(this.anim) && ['idle', 'walk', 'run'].includes(anim)) this.squash = 1; this.anim = anim; }
     for (const k of ['laugh', 'reach']) this[k] = Math.max(0, this[k] - dt); this.squash = Math.max(0, this.squash - dt * 3.2);
+    if (anim !== 'climb' && anim !== 'hang') this.limbs = null;
     const limp = anim === 'tumble' || anim === 'dead';
+    const attached = anim === 'climb' || anim === 'hang';
+    if (attached || anim === 'mantle' || this.contact.offset.lengthSq() || this.contact.tilt.w !== 1) {
+      this.contact.resolve(this.frame, root, this.scale, dt, attached, anim === 'mantle');
+    }
 
     // ---- planned pose: arms [swing, out, elbow, twist], legs [swing, knee, out] ----
     let A = [[0.06, 0.2, -0.28, 0], [0.06, 0.2, -0.28, 0]], L = [[-0.04, 0.07, 0.05], [-0.04, 0.07, 0.05]], hip = [0, Math.sin(t * 1.9) * 0.006, 0], hr = [0, 0, 0], ch = [0.03 + Math.sin(t * 1.9) * 0.018, 0, 0], he = [Math.sin(t * 0.7) * 0.05, Math.sin(t * 0.43) * 0.4, Math.sin(t * 0.31) * 0.05], mouth = 0.16, lids = 0.32, brow = 0, stiff = 13;
@@ -142,13 +162,29 @@ export class Climber {
     if (this.laugh > 0) { mouth = 1.15 + Math.sin(t * 21) * 0.35; lids = 0.85; }
     if (this.talk > 0.02) mouth = Math.max(mouth, 0.2 + Math.min(1, this.talk * 8) * (0.6 + 0.4 * Math.sin(t * 24)));
     if (this.reach > 0) A[1] = [-1.45, 0.05, -0.12, 0];
+    if (!this.motion && this.equipment?.amount) {
+      const swing = Math.sin(Math.PI * this.equipment.amount);
+      const { wind, cut, raise, chop, amount } = this.equipment;
+      ch[1] += .26 * amount - .58 * wind + .57 * cut;
+      ch[0] += .28 * chop - .18 * raise;
+      he[1] -= ch[1] * .8;
+      A[0] = [-.65 + .8 * swing - .54 * wind - .45 * cut - 1.96 * raise - .5 * chop, .49 + .66 * wind - .7 * cut, -1.29 - 1.15 * swing + .98 * cut + .89 * raise + 1.08 * chop, -.24];
+      if (!this.reach) A[1] = [-.13 + cut, .56, -1.86, 0];
+      if (anim === 'idle') hip[1] -= .07 * amount;
+    }
+    if (this.anchor && !this.motion) {
+      const a = this.anchor, p = root.position;
+      const lift = Math.atan2(a.y - p.y - 1, Math.hypot(a.x - p.x, a.z - p.z));
+      A[0] = [-1.57 - lift, .18, -.08, Math.atan2(a.x - p.x, a.z - p.z) - root.rotation.y];
+      ch[0] = -.2;
+    }
     if (this.mood) { const o = { A, L, hip, hr, ch, he, t, set: (o) => { if ('mouth' in o) mouth = o.mouth; if ('lids' in o) lids = o.lids; if ('brow' in o) brow = o.brow; } }; this.mood(o); ({ A, L, hip, hr, ch, he } = o); }
 
     T[HIPS].setFromEuler(eu.set(...hr)); T[CHEST].setFromEuler(eu.set(...ch)); T[HEAD].setFromEuler(eu.set(...he));
     for (const i of [0, 1]) { const s = i ? 1 : -1; T[SH[i]].setFromEuler(eu.set(A[i][0], A[i][3], s * A[i][1])); T[EL[i]].setFromEuler(eu.set(A[i][2], 0, 0)); T[TH[i]].setFromEuler(eu.set(L[i][0], 0, s * L[i][2])); T[KN[i]].setFromEuler(eu.set(L[i][1], 0, 0)); }
     if (limp) this.ragdoll(dt); else {
       this.rag = null; const k = damp(stiff, dt); B.forEach((b, i) => b.quaternion.slerp(T[i], k)); this.hipT.set(hip[0], HIP_Y + hip[1], hip[2]); B[HIPS].position.lerp(this.hipT, damp(18, dt));
-      if (anim === 'climb' || anim === 'hang') this.grip(dt); else { this.limbs = null; if ((anim === 'idle' && !this.sits) || anim === 'brace') this.plant(); }
+      if (anim === 'climb' || anim === 'hang') this.grip(dt); else if ((anim === 'idle' && !this.sits) || anim === 'brace') this.plant();
     }
 
     // ---- face ----
@@ -157,6 +193,14 @@ export class Climber {
     const shut = this.blink < 0 || anim === 'dead' ? 1.25 : lids, gx = Math.sin(t * 0.9) * Math.sin(t * 0.37) * 0.35;
     for (const e of this.eyes) { e.lid.rotation.x += (-0.75 + shut * 1.35 - e.lid.rotation.x) * damp(35, dt); e.ball.rotation.y += (gx - e.ball.rotation.y) * k; }
     this.brows.forEach((b, i) => { b.rotation.z += ((i ? -1 : 1) * (0.08 + brow * 0.38) - b.rotation.z) * k; b.position.y += (0.278 + brow * 0.014 - b.position.y) * k; });
+    this.motion?.update(this, dt, tired, t);
+    this.equipment?.update(this, dt);
+    if (this.giant && !this.guardian) {
+      this.prepareHulk();
+      if (this.hulkAsset) this.guardian = new Hulk(this, this.hulkAsset);
+    }
+    this.guardian?.update(this, t, dt, anim);
+    this.impact = Math.max(0, (this.impact || 0) - dt*2.6);
     const ground = heightAt(root.position.x, root.position.z), up = root.position.y - ground; this.blob.visible = up > -0.3 && up < 4 && !['climb', 'hang'].includes(anim); if (this.blob.visible) { this.blob.position.y = -up + 0.03; this.blob.scale.setScalar(0.85 * this.scale + up * 0.2); this.blob.material.opacity = 0.75 / (1 + up * 1.6); const g = gradAt(root.position.x, root.position.z, 0.3); v1.set(-g.gx, 1, -g.gz).normalize().applyAxisAngle(UP, -root.rotation.y); this.blob.quaternion.setFromUnitVectors(UP, v1); }
   }
 
@@ -169,19 +213,15 @@ export class Climber {
 
   // Hand over hand: each limb holds the rock until the body has moved on, then finds a new grip.
   grip(dt) {
-    const r = this.root, P = r.position, g = gradAt(P.x, P.z, 0.6), s = Math.max(1.2, g.s), ux = g.gx / (g.s || 1), uz = g.gz / (g.s || 1), k = this.scale;
-    const n = V().set(-g.gx, 1, -g.gz).normalize(), vy = this.vel.y, vs = this.vel.x * uz - this.vel.z * ux;
-    const spot = (h, side) => { const x = P.x + (ux * h) / s + uz * side, z = P.z + (uz * h) / s - ux * side; return V().set(x, THREE.MathUtils.clamp(heightAt(x, z), P.y + h - 0.45, P.y + h + 0.35), z).addScaledVector(n, 0.05); };
-    const lead = THREE.MathUtils.clamp(vy * 0.13, -0.25, 0.3), side = THREE.MathUtils.clamp(vs * 0.12, -0.2, 0.2), ideal = [spot(1.5 * k + lead, -0.24 * k + side), spot(1.5 * k + lead, 0.24 * k + side), spot(0.24 * k + lead * 0.7, -0.17 * k + side), spot(0.24 * k + lead * 0.7, 0.17 * k + side)];
-    if (!this.limbs) this.limbs = ideal.map((p, i) => ({ p: p.clone(), from: p.clone(), to: p.clone(), t: 1, i }));
-    const moving = (i) => this.limbs[i].t < 1;
-    this.limbs.forEach((l, i) => {
-      const far = l.to.distanceTo(ideal[i]); if (far > 1.2) { l.p.copy(ideal[i]); l.to.copy(ideal[i]); l.t = 1; }
-      if (l.t >= 1 && far > (i < 2 ? 0.27 : 0.23) && !moving(i ^ 1) && !moving(i ^ 3)) { l.from.copy(l.p); l.to.copy(ideal[i]); l.t = 0; }
-      if (l.t < 1) { l.t = Math.min(1, l.t + dt / 0.15); if (l.t === 1) this.footfall = true; const e = l.t * l.t * (3 - 2 * l.t); l.p.lerpVectors(l.from, l.to, e).addScaledVector(n, Math.sin(e * Math.PI) * 0.13); }
-    });
-    r.updateWorldMatrix(true, true); const out = V().copy(n).setY(-0.55), knee = V().copy(n).multiplyScalar(0.8).setY(0.35);
-    [0, 1].forEach((i) => { const sx = (i ? 1 : -1) * 0.7; this.reachFor(SH[i], EL[i], this.limbs[i].p, UPPER, FORE + 0.03, V().copy(out).add(v4.set(uz * sx, 0, -ux * sx))); this.reachFor(TH[i], KN[i], this.limbs[i + 2].p, THIGH, SHIN, V().copy(knee).add(v4.set(uz * sx, 0, -ux * sx))); });
+    const r = this.root, k = this.scale, { normal: n, right } = this.contact;
+    const ux = -right.z, uz = right.x;
+    if (!this.limbs) {
+      this.cycle = new ClimbCycle(this.contact, k);
+      this.limbs = this.cycle.limbs;
+    }
+    if (this.cycle.update(this.contact, dt, this.anim === 'climb')) this.footfall = true;
+    r.updateWorldMatrix(true, true); const out = V().copy(n).setY(-0.55), knee = V().copy(n).multiplyScalar(-.25).setY(.45);
+    [0, 1].forEach((i) => { const sx = (i ? 1 : -1) * 0.7; this.reachFor(SH[i], EL[i], this.limbs[i].p, UPPER, FORE + 0.03, V().copy(out).add(v4.set(uz * sx, 0, -ux * sx))); this.reachFor(TH[i], KN[i], this.limbs[i + 2].p, THIGH, SHIN, V().copy(knee).addScaledVector(right, sx * (1 + this.limbs[i + 2].lift))); });
   }
 
   // A real tumble: fifteen points tied together that fall, bounce and roll on the ground.
@@ -210,8 +250,24 @@ export class Climber {
     [[SH[0], 3, 7], [EL[0], 7, 8], [SH[1], 4, 9], [EL[1], 9, 10], [TH[0], 5, 11], [KN[0], 11, 12], [TH[1], 6, 13], [KN[1], 13, 14]].forEach(([b, x, y]) => this.point(b, v3.copy(p[y]).sub(p[x]).clone()));
   }
   // Where the flashlight sits.
-  lampPosition(out) { return this.bones[HEAD].localToWorld(out.set(0, 0.3, 0.2)); }
-  dispose() { this.root.removeFromParent(); this.mat.dispose(); this.skin.dispose(); this.hairMat.dispose(); this.blob.material.dispose(); this.mesh.skeleton.dispose(); if (this.tag) { this.tag.material.map.dispose(); this.tag.material.dispose(); } }
+  prepareHulk() {
+    if (!this.hulkReady) this.hulkReady = loadHulk().then(asset => {
+      this.hulkAsset = asset;
+    }).catch(error => {
+      this.hulkFailed = true;
+      console.warn('Hulk unavailable', error);
+    });
+    return this.hulkReady;
+  }
+  lampPosition(out) { return (this.motion?.head ?? this.bones[HEAD]).localToWorld(out.set(0, 0.3, 0.2)); }
+  dispose() {
+    this.disposed = true;
+    this.guardian?.dispose();
+    this.equipment?.dispose();
+    this.motion?.dispose();
+    this.root.removeFromParent(); this.mat.dispose(); this.skin.dispose(); this.hairMat.dispose(); this.blob.material.dispose(); this.mesh.skeleton.dispose();
+    if (this.tag) { this.tag.material.map.dispose(); this.tag.material.dispose(); }
+  }
 }
 function nameTag(text, color) {
   const cv = document.createElement('canvas'); cv.width = 320; cv.height = 64; const g = cv.getContext('2d');
