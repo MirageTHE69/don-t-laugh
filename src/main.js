@@ -5,6 +5,7 @@ import { releaseWeb } from '../shared/web.js';
 import { advanceMask, tossMask, withinReach } from '../shared/mask.js';
 import { MaskDrop } from './mask-drop.js';
 import { WebAim } from './webcrawler.js';
+import { LAND1 } from '../shared/land1.js';
 import maskIcon from './assets/webcrawler.png';
 import { Backpack, GIANT, MASK, SWORD, canCarry } from '../shared/backpack.js';
 import { Waves } from './waves.js';
@@ -20,7 +21,7 @@ import { Climber, CHARS } from './climber.js';
 import { startSound, ambience, sfx, music, footstep, listen, setVoice, say } from './sound.js';
 import { Film } from './film.js';
 import { ZONE_LINES, PIP_LINES, HURT_LINES, ASK_LINES, RING_LINES } from './lines.js';
-import { Net } from './net.js';
+import { Net, sample } from './net.js';
 import { Haunting } from './ghosts.js';
 import { startMic, stopMic, micLevel, sendTrack } from './mic.js';
 import { Voice } from './voice.js';
@@ -58,7 +59,7 @@ function grade() {
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
 const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.34, 0.55, 0.92), bloomSize = bloom.setSize.bind(bloom);
 bloom.setSize = (w, h) => bloomSize(w / 2, h / 2); // glow is soft anyway, so half size looks the same
-composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(grade());
+const view = new RenderPass(scene, camera); composer.addPass(view); composer.addPass(bloom); composer.addPass(grade());
 // Picture quality drops by itself, one level at a time, until the game runs smoothly.
 const LEVELS = [[1.5, 4], [1, 4], [1, 2], [1, 0], [0.82, 0], [0.68, 0]], LAST = LEVELS.length - 1;
 // Each launch tries one level better than last time, so one bad moment is not permanent.
@@ -78,7 +79,7 @@ function watchSpeed(ms) {
 function resize() { const w = innerWidth || 1280, h = innerHeight || 720; camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setPixelRatio(Math.min(devicePixelRatio, LEVELS[level][0])); renderer.setSize(w, h, false); composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h); const r = renderer.getPixelRatio(); edge.value.set(1 / (w * r), 1 / (h * r), LEVELS[level][1] ? 0 : 1); }
 addEventListener('resize', resize); setQuality(level);
 const scenery = buildScenery(scene);
-const webAim = new WebAim(scene.children.slice());
+const webAim = new WebAim(scene.children.filter((o) => !o.userData.land), LAND1);
 const waves = new Waves(scene);
 const quakes = new Quakes(scene);
 // One flashlight per seat, switched on only while that seat is taken.
@@ -105,7 +106,7 @@ for (const [id, c] of Object.entries(CHARS)) {
 $('bio').textContent = CHARS[char].bio; $('name').value = store.get('name') ?? '';
 const defaultServer = import.meta.env.VITE_SERVER_URL || (location.protocol.startsWith('http') && !import.meta.env.DEV ? location.origin.replace(/^http/, 'ws') : `ws://${location.hostname && location.protocol.startsWith('http') ? location.hostname : 'localhost'}:8787`);
 $('server').value = store.get('server') || defaultServer;
-const busy = (b) => { for (const id of ['create', 'join', 'solo', 'continue', 'story']) $(id).disabled = b; };
+const busy = (b) => { for (const id of ['create', 'join', 'solo', 'continue', 'story', 'wall', 'wall-online']) $(id).disabled = b; };
 function goOnline(msg) {
   const name = $('name').value.trim() || 'Climber', url = $('server').value.trim() || defaultServer;
   store.set('name', name); store.set('char', char); store.set('server', url === defaultServer ? '' : url);
@@ -115,6 +116,27 @@ $('play').onsubmit = (e) => { e.preventDefault(); goOnline({ t: 'create' }); };
 $('join').onclick = () => { const code = $('code').value.trim().toUpperCase(); if (code.length !== 5) { $('error').textContent = 'Room codes have 5 letters.'; return; } goOnline({ t: 'join', code }); };
 $('code').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('join').click(); } };
 $('story').onclick = () => playStory();
+// Level 2 has its own land and rules. It loads only when somebody opens it.
+let wall = null;
+async function openWall(m = null) { // m: the server's welcome when you play with friends
+  store.set('char', char); startSound(); busy(true); $('error').textContent = 'Building the big mountain…'; let friends = null;
+  try {
+    if (m) { const { Friends } = await import('./level2-friends.js'); friends = new Friends({ net, voice, mutes: showMutes, m }); early.splice(0).forEach((e) => friends.on[e.t]?.(e)); net.on = friends.on; }
+    const { Level2 } = await import('./level2.js');
+    wall = await Level2.open({ renderer, view, char, friends, warm, low: () => level > 2, mic: { level: (dt) => (pipHears ? micLevel(dt) : 0), talk }, leave: leaveWall });
+    state = 'wall'; $('menu').hidden = true; $('error').textContent = ''; $('wall-voice').append($('voicebox')); if (!friends) showMutes([]);
+  } catch (error) { console.error(error); leaveWall(); $('error').textContent = 'Level 2 could not start.'; }
+}
+// Prepare the shaders of something new while the game goes on, so nobody freezes when a friend appears.
+function warm(object, scene, eye) {
+  const was = renderer.getRenderTarget(); renderer.setRenderTarget(composer.renderTarget1);
+  try { return Promise.race([renderer.compileAsync(object, eye, scene), new Promise((r) => setTimeout(r, 4000))]).catch(() => {}); } finally { renderer.setRenderTarget(was); }
+}
+function leaveWall() {
+  net.close(); net.on = level1; early.length = 0; wall = null; state = 'menu'; micOff(); $('voicehome').after($('voicebox')); busy(false); $('menu').hidden = false; showMutes([]);
+}
+$('wall').onclick = () => openWall();
+$('wall-online').onclick = () => { let s; try { s = JSON.parse(localStorage.getItem('dl-level2')) ?? {}; } catch { s = {}; } goOnline({ t: 'create', level: 2, quest: { camp: s.camp, runes: s.runes, mask: s.mask, bells: s.bells } }); };
 $('solo').onclick = () => { store.set('char', char); startSound(); enterGame(0); };
 
 const savedCamp = () => {
@@ -124,8 +146,8 @@ const savedCamp = () => {
 function showCheckpoint() {
   const camp=savedCamp();
   $('continue').hidden=!camp;
-  $('continue').textContent='Continue from ' + CAMP_NAMES[camp];
-  $('solo').textContent=camp ? 'Start at the village' : 'Climb alone';
+  $('continue').textContent='Level 1: continue from ' + CAMP_NAMES[camp];
+  $('solo').textContent=camp ? 'Level 1 alone, from the village' : 'Level 1 alone';
 }
 showCheckpoint();
 $('continue').onclick = () => {
@@ -151,14 +173,17 @@ function playFilm(shots, then) {
 function toMenu(error = '') {
   cancelCharge(); pack.giant = false;
   setBag(false, false); stowGear();
-  net.close(); online = false; room = null; if (film.on) { state = 'menu'; film.stop(); } hush(); haunting.show(null); haunt = null; closeMic(); pipHears = false; voiceMode = 'off'; $('mic').checked = false; $('voice').value = 'off'; for (const id of [...others.keys()]) drop(id);
+  net.close(); online = false; room = null; if (film.on) { state = 'menu'; film.stop(); } hush(); haunting.show(null); haunt = null; micOff(); for (const id of [...others.keys()]) drop(id);
   state = 'menu'; paused = false; me = createPlayer(); setAvatar(); torches.forEach((l) => { l.visible = false; }); busy(false);
   $('menu').hidden = false; $('hud').hidden = $('pause').hidden = $('ending').hidden = true; $('error').textContent = error; if (document.pointerLockElement) document.exitPointerLock();
 }
 function showRoom() {
   $('room').replaceChildren(...(room ? ['Room code', Object.assign(document.createElement('b'), { textContent: room })] : ['Climbing alone']));
   $('party').replaceChildren(...[...others.values()].map((o) => { const li = document.createElement('li'); li.textContent = o.name; li.style.setProperty('--c', CHARS[o.char].color); o.li = li; return li; }));
-  $('mutes').replaceChildren(...[...others.values()].map((o) => {
+  showMutes([...others.values()]);
+}
+function showMutes(list) {
+  $('mutes').replaceChildren(...list.map((o) => {
     const b = Object.assign(document.createElement('button'), { type: 'button', textContent: `Mute ${o.name}` }); b.setAttribute('aria-pressed', voice.isMuted(o.id));
     b.onclick = () => { const on = !voice.isMuted(o.id); voice.mute(o.id, on); b.setAttribute('aria-pressed', on); }; return b;
   }));
@@ -173,9 +198,12 @@ function meet(p) {
 }
 const voice = new Voice((m) => net.send(m)); let voiceMode = 'off', pipHears = false;
 function drop(id) { voice.drop(id); const o = others.get(id); if (o) { o.view.dispose(); torches[o.slot].visible = false; others.delete(id); } }
-const net = new Net({
+const early = []; // messages that arrive while Level 2 is still loading its code
+const level1 = {
   welcome(m) {
     $('error').textContent = '';
+    if (net.hello.level === 2 && m.level !== 2) { net.close(); busy(false); $('error').textContent = 'This game server is older and has no Level 2 yet.'; return; }
+    if (m.level === 2) { net.on = Object.fromEntries(['joined', 'left', 'rtc', 'found', 'welcome', 'fail'].map((t) => [t, (e) => early.push({ ...(typeof e === 'string' ? { msg: e } : e), t })])); net.on.lost = net.on.waking = () => {}; openWall(m); return; }
     if (!m.mask) {
       busy(false);
       toMenu('This room needs the updated game server for shared masks.');
@@ -212,7 +240,8 @@ const net = new Net({
   waking() { $('error').textContent = 'Waking up the server. This can take a few seconds…'; },
   lost() { online = false; for (const id of [...others.keys()]) drop(id); showRoom(); toast('Connection lost. Trying again…', 4); },
   fail(msg) { online = false; busy(false); if (state === 'menu') $('error').textContent = msg; else { room = null; syncMask({owner:myId},true); for (const id of [...others.keys()]) drop(id); showRoom(); toast(msg + ' You are climbing alone.', 6); } },
-});
+};
+const net = new Net(level1);
 
 // ---------- the end ----------
 const asking = () => fin?.[0] === 'ask' && !me.dead && Math.hypot(me.x - BELL.x, me.z - BELL.z) < GATHER && Math.abs(me.y - BELL.y) < 8;
@@ -333,13 +362,19 @@ function ghostEvent(e) {
 let shake = 0, kick = 0, pantIn = 0, fallVoice = false;
 const LOUD = { walk: 0.08, run: 0.35, climb: 0.1, jump: 0.15, fall: 0.2, tumble: 0.45, pull: 0.5 }, BURST = { land: 0.35, hurt: 0.8, leap: 0.25 };
 function closeMic() { voice.setTrack(null); stopMic(); }
+function micOff() { closeMic(); pipHears = false; voiceMode = 'off'; $('mic').checked = false; $('voice').value = 'off'; }
+// Should friends hear you right now? Also gives the words for the screen.
+function talk(keys) {
+  const on = voiceMode === 'open' || (voiceMode === 'hold' && keys.has('KeyV')); if (sendTrack) sendTrack.enabled = on;
+  return { on, label: voiceMode === 'off' ? '' : on ? (voiceMode === 'open' ? 'Microphone on' : 'Talking') : 'Hold V to talk' };
+}
 async function micSettings() {
   const wanted = $('voice').value, hears = $('mic').checked;
   if (wanted === 'off' && !hears) closeMic();
   else try { await startMic(); voice.setTrack(wanted === 'off' ? null : sendTrack); } catch {
-    $('voice').value = 'off'; $('mic').checked = false; voiceMode = 'off'; pipHears = false; closeMic(); toast('Your microphone is blocked or missing', 4); return;
+    $('voice').value = 'off'; $('mic').checked = false; voiceMode = 'off'; pipHears = false; closeMic(); wall ? wall.say('Your microphone is blocked or missing', 4) : toast('Your microphone is blocked or missing', 4); return;
   }
-  if (state !== 'play') { closeMic(); return; }
+  if (state !== 'play' && !wall) { closeMic(); return; }
   voiceMode = $('voice').value; pipHears = $('mic').checked;
 }
 $('mic').onchange = micSettings;
@@ -769,14 +804,6 @@ function events() {
 
 // ---------- every frame ----------
 let danger = 0, creakIn = 0, acc = 0, sendIn = 0, beatIn = 0, clock = 0;
-function sample(o, now) {
-  const at = now - 130, b = o.buf; if (!b.length) return;
-  let i = b.length - 1; while (i > 0 && b[i].at > at) i--;
-  const p = b[i], q = b[i + 1]; if (!q) { o.s = p.s; return; }
-  const f = THREE.MathUtils.clamp((at - p.at) / (q.at - p.at || 1), 0, 1), far = Math.hypot(p.s[0] - q.s[0], p.s[1] - q.s[1], p.s[2] - q.s[2]) > 8;
-  const turn = Math.atan2(Math.sin(q.s[3] - p.s[3]), Math.cos(q.s[3] - p.s[3]));
-  o.s = far ? q.s : [0, 1, 2].map((n) => p.s[n] + (q.s[n] - p.s[n]) * f).concat(p.s[3] + turn * f, q.s.slice(4));
-}
 function aim(l, x, y, z, yaw, pitch, on) {
   const dx = Math.sin(yaw), dz = Math.cos(yaw); l.visible = true; l.intensity = on ? 48 : 0;
   l.position.set(x + dx * 0.35, y + 1.25, z + dz * 0.35); l.target.position.set(x + dx * 8, y + 1.1 + Math.sin(pitch) * 8, z + dz * 8);
@@ -785,6 +812,7 @@ const damp = (a, b, r, dt) => a + (b - a) * (1 - Math.exp(-r * dt));
 
 function tick(dt) {
   dt = Math.min(dt, 0.1); clock += dt; const now = performance.now();
+  if (wall) { wall.tick(dt); filmTime.value = clock; composer.render(dt); return; }
   if (state === 'play') {
     if (pack.giant && (me.dead || asking() || ceilingAt(me.x,me.z)-me.y < 3.25)) {
       cancelCharge(); pack.giant = false; showGear();
@@ -813,8 +841,7 @@ function tick(dt) {
   if (state === 'play') {
     places(dt, now); const a = animMe(), g = haunting.data; burst = Math.max(0, burst - dt * (burst > 0.9 ? 0.09 : 1.3));
     noise = me.dead ? 0 : Math.max(LOUD[a] ?? 0, burst, pipHears ? micLevel(dt) : 0);
-    const talking = voiceMode === 'open' || (voiceMode === 'hold' && keys.has('KeyV')); if (sendTrack) sendTrack.enabled = talking;
-    const label = voiceMode === 'off' ? '' : talking ? (voiceMode === 'open' ? 'Microphone on' : 'Talking') : 'Hold V to talk';
+    const { on: talking, label } = talk(keys);
     if ($('talk').textContent !== label) { $('talk').textContent = label; $('talk').hidden = !label; } $('talk').classList.toggle('on', talking);
     if (g?.slice(1).some((m) => m[4] === 'cling' && m[5] === myId)) { me.stamina = Math.max(0, me.stamina - 11 * dt); me.rest = 0.7; noise = Math.max(noise, 0.3); if ((giggleIn -= dt) <= 0) { giggleIn = 1.3; sfx.giggle(); } }
     if (!room && haunt && !(paused && (!$('ending').hidden || fin?.[0] === 'ask'))) {
@@ -847,7 +874,7 @@ function tick(dt) {
     avatar.punchQueued = false;
     punch();
   }
-  avatar.diving = me.diving;
+  avatar.contact.state = me; avatar.diving = me.diving;
   avatar.giant = state === 'play' && pack.giant;
   avatar.equipped = pack.equipped;
   avatar.masked = state === 'play' && pack.masked;
@@ -865,13 +892,13 @@ function tick(dt) {
   } else {
     r.rotation.y = me.yaw;
     const tx = r.position.x, ty = r.position.y + 1.45 + (avatar.guardian?.amount || 0)*.82, tz = r.position.z, cp = Math.cos(camPitch), dx = -Math.sin(camYaw) * cp, dy = Math.sin(camPitch), dz = -Math.cos(camYaw) * cp;
-    let d = 0.6; const roofed = ty < ceilingAt(tx, tz);
-    const reach = asking() ? 2.1 : camDist + (avatar.guardian?.amount || 0)*2.4; while (d < reach && ty + dy * d > heightAt(tx + dx * d, tz + dz * d) + 0.35 && !inHouse(tx + dx * d, ty + dy * d, tz + dz * d) && (!roofed || ty + dy * d < ceilingAt(tx + dx * d, tz + dz * d) - 0.4)) d += 0.15;
+    let d = 0.3;
+    const reach = asking() ? 2.1 : camDist + (avatar.guardian?.amount || 0)*2.4; while (d < reach && LAND1.dist(tx + dx * d, ty + dy * d, tz + dz * d) > Math.min(0.24, d * 0.3) && !inHouse(tx + dx * d, ty + dy * d, tz + dz * d)) d += 0.12;
     tick.d ??= d; tick.d = damp(tick.d, d, d < tick.d ? 22 : 5, dt);
-    camera.position.set(tx + dx * tick.d, ty + dy * tick.d, tz + dz * tick.d); camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + 0.25);
+    camera.position.set(tx + dx * tick.d, ty + dy * tick.d, tz + dz * tick.d);
     // In Pip's game the camera looks past your shoulder, so you can see each other.
     tick.side = damp(tick.side ?? 0, asking() ? .95 : avatar.masked ? .85 : 0, 8, dt); const ox = -Math.cos(camYaw) * tick.side, oz = Math.sin(camYaw) * tick.side; camera.position.x += ox; camera.position.z += oz;
-    camera.lookAt(tx + ox * 0.75, ty, tz + oz * 0.75); avatar.root.visible = tick.d > 1;
+    camera.lookAt(tx + ox * 0.75, ty, tz + oz * 0.75); avatar.root.visible = tick.d > 0.85;
     // The camera feels weight: it dips on landings, widens at speed and shakes when it hurts.
     shake = Math.max(0, shake - dt * 1.8); kick = damp(kick, 0, 7, dt); const sp = Math.hypot(me.vx, me.vz), fov = 62 + (a2 === 'run' ? 5 : 0) + (me.mode === 'air' ? Math.min(14, Math.max(0, -me.vy - 4) * 0.9) : 0) + (tick.hunted ? 3 : 0), bob = me.mode === 'ground' && sp > 1 ? Math.abs(Math.sin(avatar.phase)) * 0.028 : 0;
     camera.fov = damp(camera.fov, fov, 5, dt); camera.updateProjectionMatrix(); camera.position.y += kick + bob; const q = shake * shake * 0.16; camera.position.x += Math.sin(clock * 61) * q; camera.position.y += Math.sin(clock * 73) * q; camera.rotation.z += Math.sin(clock * 47) * q * 0.35;
@@ -939,4 +966,4 @@ function tick(dt) {
 setAvatar();
 let last = performance.now();
 renderer.setAnimationLoop((t) => { const dt = (t - last) / 1000; last = t; if (dt > 0) { watchSpeed(dt * 1000); tick(dt); } });
-if (import.meta.env.DEV) window.__game = { film, playStory, ending, get stats() { return stats; }, get giggle() { return giggle; }, get state() { return state; }, camera, scenery, get avatar() { return avatar; }, tick, renderer, composer, scene, torches, haunting, voice, get haunt() { return haunt; }, get noise() { return noise; }, get scare() { return scareLeft; }, others, net, get me() { return me; }, set yaw(v) { camYaw = v; }, set pitch(v) { camPitch = v; }, get level() { return level; }, get online() { return online; } };
+if (import.meta.env.DEV) window.__game = { get wall() { return wall; }, film, playStory, ending, get stats() { return stats; }, get giggle() { return giggle; }, get state() { return state; }, camera, scenery, get avatar() { return avatar; }, tick, renderer, composer, scene, torches, haunting, voice, get haunt() { return haunt; }, get noise() { return noise; }, get scare() { return scareLeft; }, others, net, get me() { return me; }, set yaw(v) { camYaw = v; }, set pitch(v) { camPitch = v; }, get level() { return level; }, get online() { return online; } };

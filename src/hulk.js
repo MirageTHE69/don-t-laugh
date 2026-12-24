@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { heightAt } from '../shared/world.js';
+import { ground } from '../shared/ground.js';
 import { PUNCH_TIME, PUNCH_CONTACT, SMASH_RADIUS } from '../shared/combat.js';
 
 let asset;
@@ -225,7 +225,7 @@ export class Quakes {
       for(let i=0;i<ring*8;i++) {
         const angle=i*Math.PI/(4*ring)+ring;
         const dx=Math.sin(angle)*d,dz=Math.cos(angle)*d;
-        const floor=heightAt(x+dx,z+dz)-y;
+        const floor=ground.heightAt(x+dx,z+dz,y)-y;
         if (Math.abs(floor)>3) continue;
         const o=part(root,i%3?soil:rim,dx,floor,dz,.65*radius/SMASH_RADIUS,.8,.73*radius/SMASH_RADIUS,slab);
         o.rotation.set(.24,angle,i*.66);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { heightAt } from '../shared/world.js';
+import { ground } from '../shared/ground.js';
 
 let asset;
 export function loadBruno() {
@@ -259,7 +259,7 @@ export class BrunoMotion {
         pos.lerp(this.model.localToWorld(new V(side * .19, .11, -side * .155)), stance);
         pos.y = player.root.position.y + .11;
       }
-      const delta = heightAt(pos.x, pos.z) - player.root.position.y;
+      const delta = ground.feetAt(pos.x, pos.z, player.root.position.y) - player.root.position.y;
       pos.y += Math.abs(delta) < .5 ? delta : 0;
       return pos;
     });

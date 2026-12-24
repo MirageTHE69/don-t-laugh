@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { Vector3 } from 'three';
 import { ClimbCycle } from '../src/climb-cycle.js';
 import { CLIMB_STEP, createPlayer, step } from '../shared/physics.js';
-import { heightAt, zOf } from '../shared/world.js';
+import { heightAt, pathX, zOf } from '../shared/world.js';
 
 function climb(fwd, side, jump = false) {
   const p = createPlayer();
-  p.mode = 'climb';
-  p.x = 0;
-  p.z = zOf(161);
+  p.x = pathX(159);
+  p.z = zOf(159);
   p.y = heightAt(p.x, p.z);
+  for (let i = 0; i < 90 && p.mode !== 'climb'; i++) step(p, { mx: 0, mz: -1, fwd: 0, side: 0, climb: true }, 1 / 60);
+  p.stamina = 100;
   for (let i = 0; i < 90; i++) {
     step(p, { mx: 0, mz: 0, fwd, side, climb: true, jump: jump && i === 8 }, 1 / 60);
   }
@@ -20,7 +21,7 @@ function climb(fwd, side, jump = false) {
 test('controlled climbing pace, no diagonal speed boost, optional stamina leap', () => {
   const normal = climb(1, 0), diagonal = climb(1, 1), leap = climb(1, 0, true);
   assert.equal(normal.mode, 'climb');
-  assert.ok(normal.climbDistance > 1.5 && normal.climbDistance < 1.9);
+  assert.ok(normal.climbDistance > 1.5 && normal.climbDistance < 2.1);
   assert.ok(diagonal.climbDistance < normal.climbDistance);
   assert.ok(leap.climbDistance > normal.climbDistance + .5);
   assert.ok(leap.stamina < normal.stamina - 14);

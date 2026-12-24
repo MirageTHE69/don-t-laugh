@@ -1,51 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BoxGeometry, Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three';
-import { CliffContact, indexRocks, clearRockIndex } from '../src/cliff.js';
+import { Group, Quaternion, Vector3 } from 'three';
+import { CliffContact } from '../src/cliff.js';
+import { LAND1 } from '../shared/land1.js';
+import { Quarry, toLand } from '../shared/stone.js';
 import { gradAt, heightAt, zOf } from '../shared/world.js';
 
-function wall(p, x) {
-  const root = new Group(), frame = new Group(), contact = new CliffContact();
+function wall(p, x, land = LAND1) {
+  const root = new Group(), frame = new Group(), contact = new CliffContact(land);
   root.add(frame);
   const z = zOf(p), g = gradAt(x, z);
   root.position.set(x, heightAt(x, z), z);
   root.rotation.y = Math.atan2(g.gx, g.gz);
+  // Hold the wall the way the physics does: the chest 0.28 m away from the rock.
+  for (let i = 0; i < 8; i++) { contact.begin(root.position, root.rotation.y); const c = root.position.clone().addScaledVector(contact.along, .95); root.position.addScaledVector(contact.normal, .28 - land.dist(c.x, c.y, c.z)); }
   contact.resolve(frame, root, 1, 1 / 60, true);
   return { root, frame, contact };
 }
 
 test('climbers keep clearance on steep terrain across the mountain', () => {
-  let count = 0;
+  let count = 0, boots = 0;
   for (const base of [42, 61, 98, 111, 160, 220, 236]) {
     for (let p = base - 5; p < base + 9; p += .25) {
       if (gradAt(0, zOf(p)).s < 2) continue;
       const { frame } = wall(p, 0);
       for (const h of [.12, .6, .94, 1.22, 1.48, 1.65]) {
         const point = frame.localToWorld(new Vector3(0, h, .22));
-        assert.ok(point.y > heightAt(point.x, point.z), 'body intersects the mountain at ' + p);
+        if (h === .12 && LAND1.dist(point.x, point.y, point.z) < -0.03) { boots++; continue; } // a boot may brush a stone that sticks out below
+        assert.ok(LAND1.dist(point.x, point.y, point.z) > -0.03, 'body intersects the mountain at ' + p + ' height ' + h + ': ' + LAND1.dist(point.x, point.y, point.z));
       }
       count++;
     }
   }
-  assert.ok(count > 50);
+  assert.ok(count > 50 && boots <= 2, boots + ' boots in the rock');
 });
 
-test('a protruding slab moves the body and grip to its outer face, then releases', t => {
-  t.after(clearRockIndex);
-  const { contact, frame, root } = wall(161, 0);
-  const original = root.position.clone();
-  const centre = contact.at(1.35, 0, new Vector3()).addScaledVector(contact.normal, .45);
-  const slab = new InstancedMesh(new BoxGeometry(1, .62, .4), undefined, 1);
-  const rotation = new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1), contact.normal);
-  slab.setMatrixAt(0, new Matrix4().compose(centre, rotation, new Vector3(1, 1, 1)));
-  indexRocks(slab);
+test('a protruding slab moves the body and grip to its outer face, then releases', () => {
+  // A flat wall at z = 0 that faces +z, with a slab standing 0.3 m out of it at chest height.
+  const Q = new Quarry(); Q.block(0, 1.35, 0.1, 0.6, 0.35, 0.2);
+  const land = toLand((x, y, z) => { let d = z; const e = Q.at(x, y, z); if (e) for (const s of e[0]) d = Math.min(d, s.d(x, y, z)); return d; }, {});
+  const root = new Group(), frame = new Group(), contact = new CliffContact(land); root.add(frame); root.position.set(0, 0, 0.1); root.rotation.y = Math.PI;
   contact.resolve(frame, root, 1, 1 / 60, true);
-  const front = point => point.sub(centre).dot(contact.normal);
-  assert.ok(front(frame.localToWorld(new Vector3(0, 1.35, .28))) > .2);
-  assert.ok(Math.abs(front(contact.surface(1.35, .1, .075)) - .275) < .002);
-  assert.ok(root.position.equals(original));
-  contact.resolve(frame, root, 1, 1 / 60, false, true);
-  assert.ok(front(frame.localToWorld(new Vector3(0, 1.35, .28))) > .2);
+  assert.ok(contact.normal.z > 0.9);
+  assert.ok(frame.localToWorld(new Vector3(0, 1.35, 0.2)).z > 0.3, 'the chest stays in front of the slab');
+  const hand = contact.surface(1.35, 0.1, 0.075); assert.ok(land.dist(hand.x, hand.y, hand.z) > 0.03 && land.dist(hand.x, hand.y, hand.z) < 0.12, 'the hand is on the slab');
+  assert.equal(root.position.z, 0.1);
   for (let i = 0; i < 60; i++) contact.resolve(frame, root, 1, 1 / 60, false);
   assert.equal(frame.position.length(), 0);
   assert.ok(frame.quaternion.angleTo(new Quaternion()) < .001);

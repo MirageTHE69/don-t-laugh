@@ -1,8 +1,9 @@
-import { heightAt, ceilingAt, inHouse, trees, rocks } from './world.js';
+import { ground as G } from './ground.js';
+export { POWER_COST } from './rock-physics.js';
 
 export const PUNCH_TIME = .36, PUNCH_CONTACT = .14;
 export const SWING = .72, CONTACT = .19, FOLLOW = .39;
-export const CHARGE_MS = 750, POWER_COST = 35, TAP_MS = 280;
+export const CHARGE_MS = 750, TAP_MS = 280;
 export const nextCut = stage => stage === 0 ? 1 : 0;
 export const LINK = .48, RESET = 1.06;
 // The charged pose already has the blade overhead. Leave just 40 ms
@@ -36,17 +37,7 @@ const grips = [grip, [
   [-.13, .95, .74], [-.08, .71, .78], [-.06, .62, .77],
 ]];
 
-function clear(p, x, y, z) {
-  for (let i = 1; i <= 8; i++) {
-    const u = i / 8, a = p.x + (x - p.x) * u, b = p.z + (z - p.z) * u;
-    const h = p.y + 1 + (y - p.y - 1) * u;
-    if (h < heightAt(a, b) || h > ceilingAt(a, b) || inHouse(a, h, b, 0)) return false;
-    for (const list of [trees, rocks]) for (const o of list) {
-      if ((a - o.x) ** 2 + (b - o.z) ** 2 < o.r ** 2 && h < o.y + (list === rocks ? o.s * .9 : 5)) return false;
-    }
-  }
-  return true;
-}
+const clear = (p, x, y, z) => G.clear(p, x, y, z);
 
 export function intersects(p, g, pip, start, end, stage = 0) {
   const dx = g.x - p.x, dz = g.z - p.z, c = Math.cos(p.yaw), s = Math.sin(p.yaw);
@@ -118,8 +109,8 @@ export function advanceLaunch(g, dt) {
   const travel = 1 - (1 - t) ** 2;
   g.x = flight.x + flight.dx * travel;
   g.z = flight.z + flight.dz * travel;
-  const floor = heightAt(g.x, g.z) + .25;
-  const roof = ceilingAt(g.x, g.z) - (g.home ? .4 : 1.5);
+  const floor = G.heightAt(g.x, g.z, g.y) + .25;
+  const roof = G.ceilingAt(g.x, g.z, g.y) - (g.home ? .4 : 1.5);
   g.y = Math.max(floor, Math.min(roof, flight.y + 4 * flight.lift * t * (1 - t)));
   if (t === 1) g.launch = null;
 }
@@ -134,12 +125,9 @@ function projectWave(p) {
   const heights = [p.y + 1];
   for (let d = STEP; d <= WAVE_RANGE; d += STEP) {
     const x = p.x + dx * d, z = p.z + dz * d;
-    const prev = heights.at(-1), floor = heightAt(x, z);
+    const prev = heights.at(-1), floor = G.heightAt(x, z, prev);
     const y = prev + Math.max(-.15, Math.min(.15, floor + 1 - prev));
-    if (y < floor + .55 || y + .55 > ceilingAt(x, z) || inHouse(x, y, z, .15)) break;
-    if ([trees, rocks].some(list => list.some(o =>
-      (x - o.x) ** 2 + (z - o.z) ** 2 < (o.r + .12) ** 2 &&
-      y - .35 < o.y + (list === rocks ? o.s * .9 : 5)))) break;
+    if (y < floor + .55 || y + .55 > G.ceilingAt(x, z, y) || G.solid(x, y, z, .15)) break;
     heights.push(y);
   }
   return { x: p.x, z: p.z, dx, dz, heights, range: (heights.length - 1) * STEP };
@@ -151,7 +139,7 @@ export function waveHeight(path, distance) {
   return path.heights[a] + (path.heights[b] - path.heights[a]) * (k - a);
 }
 
-function strike(g, index, id, finisher, origin, events, damage = finisher ? FINISHER_DAMAGE : DAMAGE, punch = false) {
+export function strike(g, index, id, finisher, origin, events, damage = finisher ? FINISHER_DAMAGE : DAMAGE, punch = false) {
   g.hp = Math.max(0, g.hp - damage);
   if (finisher || punch) launch(origin, g, punch);
   g.mode = g.hp ? 'stunned' : 'banished';

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { clearRockIndex, indexRocks } from './cliff.js';
+import { Land } from './rock-land.js';
+import { night, nightRock, steppingAside } from './land-mats.js';
+import { LAND1 } from '../shared/land1.js';
 import * as W from '../shared/world.js';
 import { rich, noiseTex, uTime, uWind } from './material.js';
 
@@ -24,13 +26,13 @@ const box = (w, h, d, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => new THREE.
 const flat = (g) => (g.index ? g.toNonIndexed() : g);
 const join = (list) => mergeGeometries(list.map(flat));
 
-function rockGeo(seed, detail = 3, cuts = 9) {
+export function rockGeo(seed, detail = 3, cuts = 9) {
   const g = new THREE.IcosahedronGeometry(1, detail), p = g.attributes.position, r = W.makeRng(seed), v = new THREE.Vector3();
   const planes = Array.from({ length: cuts }, () => [new THREE.Vector3(r() - 0.5, r() - 0.4, r() - 0.5).normalize(), 0.62 + r() * 0.25]);
   for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); for (const [n, d] of planes) { const k = v.dot(n) - d; if (k > 0) v.addScaledVector(n, -k * 0.96); } v.multiplyScalar(1 + (W.noise(v.x * 3 + seed, v.y * 3 + v.z * 2) - 0.5) * 0.14); p.setXYZ(i, v.x, v.y, v.z); }
   g.computeVertexNormals(); return g;
 }
-function branches(seed, depth = 4, low = false) { // a bare, twisted tree
+export function branches(seed, depth = 4, low = false) { // a bare, twisted tree
   const out = [], r = W.makeRng(seed), up = new THREE.Vector3(0, 1, 0);
   const grow = (p, dir, len, rad, d) => {
     let at = p.clone(); const steps = d === depth ? 4 : 2; // the same shape at both levels of detail
@@ -46,7 +48,7 @@ function branches(seed, depth = 4, low = false) { // a bare, twisted tree
   for (let i = 0; i < 5; i++) { const a = i * 1.256; out.push(new THREE.ConeGeometry(0.1, 0.9, 5).rotateX(1.25).translate(0, 0, 0.35).rotateY(a).translate(0, 0.02, 0)); }
   return join(out);
 }
-function pineGeo(seed, low = false) { // heavy drooping branches in layers
+export function pineGeo(seed, low = false) { // heavy drooping branches in layers
   const r = W.makeRng(seed), out = [], dark = new THREE.Color('#0d2420'), tip = new THREE.Color('#3d6a55'), c = new THREE.Color(), N = low ? 18 : 60, L = low ? 5 : 10;
   for (let l = 0; l < L; l++) {
     const f = l / (L - 1), R = 1.6 * (1 - f) ** 0.85 + 0.16, y = 0.95 + f * 3.7, h = (low ? 1.5 : 0.95) - f * 0.25, pos = [], col = [], idx = [], n = low ? 9 : Math.round(15 - f * 8), off = r() * 6;
@@ -71,29 +73,17 @@ function terrain(scene) {
     let shade = 1 - Math.max(0, Math.min(0.62, hi * 0.26)); for (const t of W.trees) if (Math.abs(t.x - x) < 2 && Math.abs(t.z - z) < 2) shade *= 0.8; for (const b of W.houses) { const d = Math.hypot(b.x - x, b.z - z); if (d < 5) shade *= 0.55 + d * 0.09; }
     const mid = p < 126 ? Math.sin(p / 7) * 1.5 * (p < 45 ? 1 : 0) : W.pathX(p); col[k] = p < 124 ? Math.max(0, 1 - Math.abs(x - mid) / (p < 40 ? 3.4 : 2.4)) : 0; col[k + 1] = shade; col[k + 2] = W.isIce(x, z) || W.isSheer(x, z) ? 1 : 0;
   }
-  const mat = rich('#ffffff', { vertexColors: true, bump: 1.15, scale: 0.3, grain: 0.26, streak: 0.8, rim: 0.14, sharp: true, code: `
-    vec3 mk = vColor.rgb; float p = 90. - vWP.z; float big = texture2D(uNoise, vWP.xz * .035).r, fine = n2.r;
-    float steep = 1. - smoothstep(.5, .74, wn.y + (n1.g - .5) * .3);
-    float cave = smoothstep(124., 128., p) * (1. - smoothstep(171., 175., p)), ridge = smoothstep(180., 185., p) * (1. - smoothstep(212., 217., p));
-    vec3 grass = mix(vec3(.055, .075, .042), vec3(.125, .125, .068), big * .7 + fine * .5); grass = mix(grass, vec3(.05, .072, .058), smoothstep(56., 66., p));
-    vec3 dirt = mix(vec3(.10, .075, .054), vec3(.19, .15, .11), fine); vec3 ground = mix(grass, dirt, smoothstep(.25, .75, mk.r + (n1.r - .5) * .9));
-    vec3 snowc = mix(vec3(.25, .33, .44), vec3(.39, .46, .55), fine);
-    float sn = smoothstep(.4, .62, big * .55 + n1.r * .45 + (p - 104.) / 62. - ridge * .22 + (.8 - mk.g) * .4); ground = mix(ground, snowc, sn * (1. - cave * .8));
-    float strata = sin(vWP.y * 2.6 + n1.r * 5. + big * 9.) * .5 + .5; vec3 rock = mix(vec3(.085, .088, .105), vec3(.205, .195, .205), strata * .5 + fine * .5); rock = mix(rock, vec3(.15, .12, .17), ridge * .6);
-    float crack = smoothstep(.055, .0, abs(n1.r - .5)) * .6 + smoothstep(.05, .0, abs(n2.r - .5)) * .25; rock *= 1. - crack * .75;
-    rock = mix(rock, snowc, smoothstep(.5, .75, n1.g + wn.y * .8 - .15) * smoothstep(95., 130., p) * .8);
-    vec3 icew = mix(vec3(.05, .15, .25), vec3(.18, .38, .50), n1.r * .8 + strata * .25) * (1. - crack * .4); rock = mix(rock, icew, cave);
-    vec3 cfl = mix(vec3(.10, .17, .25), vec3(.22, .32, .42), fine); ground = mix(ground, cfl, cave * smoothstep(127., 130., p) * (1. - smoothstep(158., 166., p)));
-    float slick = smoothstep(.45, .7, mk.b + (n1.r - .5) * .3); ground = mix(ground, vec3(.10, .34, .44) * (.8 + n1.b * .5), slick); bumpK *= 1. - slick * .85;
-    vec3 vv = normalize(vViewPosition); float fr = pow(1. - max(dot(normal, vv), 0.), 3.); totalEmissiveRadiance += (vec3(.05, .16, .2) * slick + vec3(.02, .07, .11) * cave * steep) * (.25 + fr * 1.6);
-    diffuseColor.rgb = mix(ground, rock, steep) * mix(.42, 1., mk.g); bumpK *= mix(.55, 1.5, steep); hgt = mix(hgt, hgt - crack * .25, steep);
-    float gl = step(.80, texture2D(uNoise, vWP.xz * 2.7).g) * sn * (1. - steep) * step(vViewPosition.z, 14.); totalEmissiveRadiance += vec3(.35, .45, .6) * gl * (.5 + .5 * sin(uTime * 2. + vWP.x * 9.));` });
+  // Real rock near you, this simple version far away.
+  const px = new Uint8Array(n * 4); for (let k = 0; k < n; k++) { px[k * 4] = col[k * 3] * 255; px[k * 4 + 1] = col[k * 3 + 1] * 255; px[k * 4 + 2] = col[k * 3 + 2] * 255; } const marks = new THREE.DataTexture(px, NX, NZ); marks.magFilter = marks.minFilter = THREE.LinearFilter; marks.needsUpdate = true;
+  const land = new Land(scene, { land: LAND1, mat: nightRock(marks, [X0 - 0.5, Z0 - 0.5, NX, NZ]), fine: 26, far: 66 });
+  const mat = steppingAside(night('vColor.rgb', '1.', { vertexColors: true, sharp: true, bump: 1.1 }), land.uniforms);
   for (let s = 0; s < NZ - 1; s += 30) { // strips, so parts you cannot see are never drawn
     const rows = Math.min(30, NZ - 1 - s) + 1, a = s * NX * 3, b = (s + rows) * NX * 3, g = new THREE.BufferGeometry(), idx = [];
     for (const [k, src] of [['position', pos], ['normal', nor], ['color', col]]) g.setAttribute(k, new THREE.BufferAttribute(src.slice(a, b), 3));
     for (let j = 0; j < rows - 1; j++) for (let i = 0; i < NX - 1; i++) { const q = j * NX + i; idx.push(q, q + NX, q + 1, q + 1, q + NX, q + NX + 1); }
-    g.setIndex(idx); const strip = mesh(g, mat); strip.renderOrder = 5; scene.add(strip); // after the trees, so ground behind them is skipped
+    g.setIndex(idx); const strip = mesh(g, mat); strip.castShadow = false; strip.userData.land = true; strip.renderOrder = 5; scene.add(strip); // after the trees, so ground behind them is skipped
   }
+  return land;
 }
 
 function instanced(geo, m, items, place, cast = true) {
@@ -103,7 +93,7 @@ function instanced(geo, m, items, place, cast = true) {
 }
 // The same, but in small groups: full detail near you, a simple version far away, or nothing at all.
 const groups = [];
-function spread(scene, geo, m, items, place, cast, { size = 16, near = 1e9, low = null, solidRock = false, tree = false } = {}) {
+function spread(scene, geo, m, items, place, cast, { size = 16, near = 1e9, low = null, tree = false } = {}) {
   const cells = new Map(); for (const t of items) { const k = Math.floor(W.pOf(t.z) / size) + (t.x > 0 ? 0.5 : 0); (cells.get(k) ?? cells.set(k, []).get(k)).push(t); }
   for (const list of cells.values()) {
     const full = instanced(geo, m, list, place, cast), far = low && instanced(low, m, list, place, false);
@@ -111,12 +101,11 @@ function spread(scene, geo, m, items, place, cast, { size = 16, near = 1e9, low 
       full.userData.trees = list;
       if (far) far.userData.trees = list;
     }
-    if (solidRock) indexRocks(full); scene.add(full); if (far) scene.add(far); const c = full.boundingSphere; groups.push({ full, far, solid: m, clear: m.userData.clear, r: c.radius, near: near + c.radius * 0.6, x: c.center.x, y: c.center.y, z: c.center.z }); }
+    scene.add(full); if (far) scene.add(far); const c = full.boundingSphere; groups.push({ full, far, solid: m, clear: m.userData.clear, r: c.radius, near: near + c.radius * 0.6, x: c.center.x, y: c.center.y, z: c.center.z }); }
 }
 function detail(cam) { for (const g of groups) { const far = Math.hypot(g.x - cam.x, g.y - cam.y, g.z - cam.z), on = far < g.near; g.full.visible = on; if (g.clear) g.full.material = far < g.r + 5 ? g.clear : g.solid; if (g.far) g.far.visible = !on; } }
 
 function forest(scene) {
-  clearRockIndex();
   const rng = W.makeRng(88), live = W.trees.filter((t) => !t.dead), dead = W.trees.filter((t) => t.dead);
   const leaf = (code) => rich('#ffffff', { vertexColors: true, side: THREE.DoubleSide, bump: 1.3, scale: 2.6, streak: 0.5, grain: 0.75, snow: 0.34, sway: 0.0035, rim: 0.2, code }), wood = (code) => rich('#4d4038', { bump: 1.2, scale: 1.4, streak: 0.22, grain: 0.5, snow: 0.35, sway: 0.0022, rim: 0.22, code });
   // Trees between the camera and your climber get a soft round window, so you always see yourself. Only close trees pay for it.
@@ -124,11 +113,10 @@ function forest(scene) {
   [11, 12].forEach((s, i) => spread(scene, pineGeo(s), needles, live.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y - 0.1, t.z); d.rotation.set(Math.sin(t.rot) * 0.05, t.rot, 0); d.scale.set(t.s, t.s * (1 + Math.sin(t.rot * 7) * 0.13), t.s); }, true, { tree: true, near: 24, low: pineGeo(s, true) }));
   [21, 34, 55].forEach((s, i) => spread(scene, branches(s, 3), bark, dead.filter((_, k) => k % 3 === i), (d, t) => { d.position.set(t.x, t.y, t.z); d.rotation.set(Math.sin(t.rot) * 0.1, t.rot, Math.cos(t.rot) * 0.1); d.scale.setScalar(t.s * 1.15); }, true, { tree: true, near: 24, low: branches(s, 3, true) }));
   const stone = rich('#6a6872', { flatShading: true, bump: 0.9, scale: 0.8, grain: 0.35, snow: 0.8, rim: 0.12 });
-  [5, 6].forEach((s, i) => spread(scene, rockGeo(s, 3), stone, W.rocks.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y + t.s * 0.2, t.z); d.rotation.set(0, t.rot, 0); d.scale.set(t.s * 1.05, t.s * 0.95, t.s * 1.05); }, true, { solidRock: true, near: 22, low: rockGeo(s, 1) }));
-  // Broken slabs give the cliffs a craggy edge.
+  [5, 6].forEach((s, i) => spread(scene, rockGeo(s, 3), stone, W.rocks.filter((_, k) => k % 2 === i), (d, t) => { d.position.set(t.x, t.y + t.s * 0.2, t.z); d.rotation.set(0, t.rot, 0); d.scale.set(t.s * 1.05, t.s * 0.95, t.s * 1.05); }, true, { near: 22, low: rockGeo(s, 1) }));
+  // Icicles hang from the high cliffs.
   const slabs = [];
   for (let n = 0; n < 14000 && slabs.length < 780; n++) { const x = (rng() - 0.5) * 80, z = W.zOf(36 + rng() * 206), g = W.gradAt(x, z); const p = W.pOf(z); if (g.s > 2.2 && !W.inCave(x, z) && (p < 123 || p > 172) && (p < 181 || p > 215)) slabs.push({ x, z, y: W.heightAt(x, z), a: Math.atan2(g.gx, g.gz), s: 0.5 + rng() ** 2 * 1.7, r: rng() }); }
-  spread(scene, rockGeo(9, 2, 12), rich('#47464f', { flatShading: true, bump: 1, scale: 0.5, grain: 0.4, snow: 0.6, rim: 0.12 }), slabs, (d, t) => { d.position.set(t.x + Math.sin(t.a) * 0.22 * t.s, t.y + 0.1, t.z + Math.cos(t.a) * 0.22 * t.s); d.rotation.set(-0.25, t.a, (t.r - 0.5) * 1.2, 'YXZ'); d.scale.set(t.s * 1.15, t.s * 1.05, 0.3 + t.s * 0.3); }, false, { solidRock: true, near: 18, low: rockGeo(9, 1, 12) });
   spread(scene, iceSpike(0.11, 1.3), iceMat(), slabs.filter((t) => W.pOf(t.z) > 108), (d, t) => { d.position.set(t.x - Math.sin(t.a) * 0.32, t.y + 0.1, t.z - Math.cos(t.a) * 0.32); d.scale.set(1, 0.5 + t.r, 1); }, false, { near: 40 });
   // Pebbles, dry grass and small bushes on the floor.
   const pebbles = [], tufts = [], camps = W.CAMPFIRES;
@@ -149,7 +137,7 @@ function places(scene) {
   const twig = join([new THREE.CylinderGeometry(0.018, 0.034, 0.95, 5).rotateZ(1.57), new THREE.CylinderGeometry(0.007, 0.016, 0.4, 4).rotateZ(1.0).translate(0.2, 0.1, 0.03), new THREE.CylinderGeometry(0.007, 0.014, 0.32, 4).rotateX(1.1).rotateZ(1.2).translate(-0.12, 0.05, 0.12)]);
   spread(scene, twig, rich('#8d7352', { bump: 0.8, scale: 2, grain: 0.4 }), sticks, (d, { t, a, d: far, r }) => { const x = t.x + Math.cos(a) * far, z = t.z + Math.sin(a) * far; d.position.set(x, W.heightAt(x, z) + 0.05, z); d.rotation.set(0, r, (r - 1.5) * 0.12); }, false, { near: 24 });
 
-  const pos = [], roof = (x, p) => [x, W.ceilingAt(x, W.zOf(p)), W.zOf(p)];
+  const pos = [], roof = (x, p) => [x, W.ceilingAt(x, W.zOf(p)) + 0.3, W.zOf(p)];
   for (let p = W.CAVE.from + 0.01; p < W.CAVE.roofTo - 1; p += 0.5) for (let i = -18; i < 18; i++) {
     const c0 = W.pathX(p), c1 = W.pathX(p + 0.5), a = roof(c0 + i / 2, p), b = roof(c0 + i / 2 + 0.5, p), e = roof(c1 + i / 2, p + 0.5), d = roof(c1 + i / 2 + 0.5, p + 0.5); pos.push(...a, ...b, ...e, ...b, ...d, ...e);
   }
@@ -225,7 +213,7 @@ const flameMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false
   vertexShader: 'varying vec2 u; varying float s; void main(){ u=uv; vec4 c=modelMatrix*vec4(0.,0.,0.,1.); s=c.x*.37+c.z*.71; vec3 f=cameraPosition-c.xyz; vec3 r=normalize(vec3(f.z,0.,-f.x)); vec3 w=c.xyz+r*position.x+vec3(0.,position.y,0.)+normalize(vec3(f.x,0.,f.z))*.12; gl_Position=projectionMatrix*viewMatrix*vec4(w,1.); }',
   fragmentShader: `varying vec2 u; varying float s; uniform float uTime; uniform sampler2D n; void main(){ float t=uTime; float y=u.y; vec2 q=vec2(u.x*.55+s,y*.42-t*.62); float a=texture2D(n,q).r, b=texture2D(n,q*2.3+vec2(.3,-t*.35)).g; float x=(u.x-.5)*2.+(a-.5)*1.1*y; float w=mix(.62,.05,pow(y,.75)); float f=1.-abs(x)/w; f=f*1.5-(1.-(a*.65+b*.5))*y*2.4; f*=smoothstep(0.,.1,y); float h=clamp(f,0.,1.); vec3 c=mix(vec3(.75,.07,.01),vec3(1.5,.5,.06),smoothstep(.1,.5,h)); c=mix(c,vec3(2.1,1.45,.6),smoothstep(.55,1.,h*(1.25-y))); gl_FragColor=vec4(c*smoothstep(0.,.25,h),1.); }` });
 const emberMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime }, vertexShader: 'uniform float uTime; varying float a; void main(){ float l=fract(uTime*(.16+position.y*.2)+position.x*7.3); float s=position.z*6.28; vec3 p=vec3(cos(s)*.22+sin(l*7.+s)*.22*l+l*.5,l*2.9,sin(s)*.22+cos(l*6.+s*2.)*.22*l); a=(1.-l)*smoothstep(0.,.05,l); vec4 m=modelViewMatrix*vec4(p,1.); gl_Position=projectionMatrix*m; gl_PointSize=26./-m.z*(.4+position.y*.6); }', fragmentShader: 'varying float a; void main(){ float d=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(vec3(1.7,.55,.1)*max(0.,1.-d)*a,1.); }' });
-function campfire(scene, c, rock) {
+export function campfire(scene, c, rock) {
   const g = new THREE.Group(); g.position.set(c.x, c.y, c.z); const log = rich('#3d2a20', { bump: 1.4, scale: 1.6, grain: 0.6, code: 'float hot = smoothstep(.62, .42, length(vWP.xz - uC)) * smoothstep(.45, .7, n2.g + .1 * sin(uTime * 2.)); totalEmissiveRadiance += vec3(1.6, .32, .04) * hot;', head: `const vec2 uC = vec2(${c.x.toFixed(2)}, ${c.z.toFixed(2)});` });
   for (let i = 0; i < 6; i++) { const l = mesh(new THREE.CylinderGeometry(0.075, 0.095, 1.05, 9), log, Math.cos(i * 1.047) * 0.2, 0.26, Math.sin(i * 1.047) * 0.2); l.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-Math.cos(i * 1.047) * 0.55, 0.7, -Math.sin(i * 1.047) * 0.55).normalize()); g.add(l); }
   const stones = new THREE.InstancedMesh(rock, rich('#5f5d63', { flatShading: true, bump: 1, scale: 1, grain: 0.4 }), 13), d = new THREE.Object3D(); for (let i = 0; i < 13; i++) { const a = i * 0.483; d.position.set(Math.cos(a) * 0.74, 0.04, Math.sin(a) * 0.74); d.rotation.set(i, i * 2, 0); d.scale.set(0.2, 0.15 + (i % 3) * 0.03, 0.17); d.updateMatrix(); stones.setMatrixAt(i, d.matrix); } stones.castShadow = stones.receiveShadow = true; g.add(stones);
@@ -268,9 +256,9 @@ function sky(scene) {
   scene.add(g); return { g, warm, dawn };
 }
 
-const soft = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, '#fff'); r.addColorStop(0.35, 'rgba(255,255,255,.55)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(cv); })();
+export const soft = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, '#fff'); r.addColorStop(0.35, 'rgba(255,255,255,.55)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(cv); })();
 // Small bursts of snow, dust or ice.
-class Dust {
+export class Dust {
   constructor(scene, n = 260, size = .55) {
     this.n = n; this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.d = new Float32Array(n * 4); this.l = new Float32Array(n); this.i = 0; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(this.p, 3)); g.setAttribute('d', new THREE.BufferAttribute(this.d, 4));
     this.o = new THREE.Points(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { m: { value: soft }, size: { value: size } }, vertexShader: 'uniform float size; attribute vec4 d; varying vec4 c; void main(){ c=d; vec4 v=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*v; gl_PointSize=min(240.,520.*(1.1-d.a*.5)*size/-v.z); }', fragmentShader: 'uniform sampler2D m; varying vec4 c; void main(){ gl_FragColor=vec4(c.rgb,texture2D(m,gl_PointCoord).r*c.a*.5); }' })); this.o.frustumCulled = false; scene.add(this.o);
@@ -287,7 +275,7 @@ export function buildScenery(scene) {
   const lamps = [...W.CAMPFIRES.map((c) => ({ x: c.x, y: c.y + 1.1, z: c.z, color: new THREE.Color('#ff9248'), fire: true })), ...W.crystals.filter((c) => c.lamp).map((c) => ({ x: c.x - c.side * 1.2, y: c.y + 1.4, z: c.z, color: new THREE.Color(c.violet ? '#8f6dff' : '#4fd4ec') }))];
   let dark = 0, drift = 0, past = 0, dawn = 0; const moon = new THREE.DirectionalLight('#a9c8ff', M.m);
   moon.castShadow = true; moon.shadow.mapSize.set(1536, 1536); moon.shadow.bias = -0.0006; moon.shadow.normalBias = 0.05; moon.shadow.radius = 2.5; Object.assign(moon.shadow.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 150 }); scene.add(moon, moon.target);
-  terrain(scene); forest(scene); const { loose, rags, pages } = places(scene), falls = new Map(), yard = village(scene); const pebble = rockGeo(14, 2, 6);
+  const land = terrain(scene); forest(scene); const { loose, rags, pages } = places(scene), falls = new Map(), yard = village(scene); const pebble = rockGeo(14, 2, 6);
   const fires = W.CAMPFIRES.map((c) => campfire(scene, c, pebble)), bell = bellTower(scene), dome = sky(scene), dust = new Dust(scene), sparks = new Dust(scene, 320, .074);
   const fireLights = [0, 1].map(() => { const l = new THREE.PointLight('#ff9248', 20, 26, 1.15); scene.add(l); return l; });
   // Banks of mist between the trees and over the edges.
@@ -297,7 +285,7 @@ export function buildScenery(scene) {
 
   let ring = 0, ringK = 0.13; const mood = { m: M.m, d: M.d, s: 1.5 };
   return {
-    fires, bell, dome, dust, sparks, moon, soft,
+    fires, bell, dome, dust, sparks, moon, soft, land,
     // 1974, when people still lived here.
     setPast(v) { past = v; uLit.value = v; yard.visible = !v; pages.forEach((p) => { p.parent.visible = !v; }); dome.warm.value = v * 0.75; },
     setDawn(v) { dawn = v; dome.dawn.value = v; moon.color.set(v ? '#ffc08a' : '#a9c8ff'); },
@@ -316,7 +304,7 @@ export function buildScenery(scene) {
         else { m.visible = true; m.position.set(c.x, c.y + 0.1, c.z); m.scale.setScalar(1); falls.delete(i); }
       }
       drift += wind * dt * 5; rags.forEach((r, i) => { const w = Math.abs(wind) / 2.7, to = wind < 0 ? Math.PI : 0; r.rotation.y += (to - r.rotation.y) * Math.min(1, dt * 6) * (w > 0.1 ? 1 : 0); r.rotation.z = -1.25 * (1 - w) + Math.sin(t * (4 + w * 16) + i) * (0.06 + w * 0.08); });
-      detail(cam); dome.g.position.copy(cam); moon.target.position.set(Math.round(focus.x), Math.round(focus.y), Math.round(focus.z)); moon.position.copy(moon.target.position).add({ x: -34, y: 62, z: 24 }); dust.update(dt); sparks.update(dt);
+      land.update(focus); detail(cam); dome.g.position.copy(cam); moon.target.position.set(Math.round(focus.x), Math.round(focus.y), Math.round(focus.z)); moon.position.copy(moon.target.position).add({ x: -34, y: 62, z: 24 }); dust.update(dt); sparks.update(dt);
       fires.forEach((f, i) => { const c = W.CAMPFIRES[i], on = Math.hypot(c.x - cam.x, c.z - cam.z) < 70; f.g.visible = on; });
       const near = lamps.sort((a, b) => Math.hypot(a.x - focus.x, a.y - focus.y, a.z - focus.z) - Math.hypot(b.x - focus.x, b.y - focus.y, b.z - focus.z));
       fireLights.forEach((l, i) => { const n = near[i], j = n.fire ? 0.05 : 0; l.position.set(n.x + Math.sin(t * 11) * j, n.y + Math.sin(t * 17) * j, n.z + Math.cos(t * 13) * j); l.color.copy(n.color); l.intensity = n.fire ? 15 + Math.sin(t * 13 + i) * 1.8 + Math.sin(t * 29) * 1.3 + Math.sin(t * 5.3) * 1.5 : 13 + Math.sin(t * 1.5 + i) * 2; });

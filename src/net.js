@@ -1,3 +1,13 @@
+// Where a friend was 130 ms ago, between two messages, so they move smoothly. o.buf: [{ at, s }], the result goes to o.s.
+export function sample(o, now) {
+  const at = now - 130, b = o.buf; if (!b.length) return;
+  let i = b.length - 1; while (i > 0 && b[i].at > at) i--;
+  const p = b[i], q = b[i + 1]; if (!q) { o.s = p.s; return; }
+  const f = Math.max(0, Math.min(1, (at - p.at) / (q.at - p.at || 1))), far = Math.hypot(p.s[0] - q.s[0], p.s[1] - q.s[1], p.s[2] - q.s[2]) > 8;
+  const turn = Math.atan2(Math.sin(q.s[3] - p.s[3]), Math.cos(q.s[3] - p.s[3]));
+  o.s = far ? q.s : [0, 1, 2].map((n) => p.s[n] + (q.s[n] - p.s[n]) * f).concat(p.s[3] + turn * f, q.s.slice(4));
+}
+
 export class Net {
   constructor(handlers) { this.on = handlers; this.wanted = false; }
   connect(url, hello) {

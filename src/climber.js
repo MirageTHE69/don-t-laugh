@@ -5,7 +5,7 @@ import { Hulk, loadHulk } from './hulk.js';
 import { BrunoMotion, loadBruno } from './bruno.js';
 import { sculpt } from './sculpt.js';
 import { rich } from './material.js';
-import { heightAt, gradAt } from '../shared/world.js';
+import { ground as floor } from '../shared/ground.js';
 
 export const CHARS = {
   bruno: { name: 'Bruno', color: '#f2a65a', coat: '#b9793a', trim: '#6b3a22', pants: '#4a4038', skin: '#d99c74', hair: '#3a231a', scarf: '#8e2f2a', pack: '#6a5636', belly: 1.12, bio: 'A failed comedian. His best joke belonged to somebody else.' },
@@ -201,12 +201,12 @@ export class Climber {
     }
     this.guardian?.update(this, t, dt, anim);
     this.impact = Math.max(0, (this.impact || 0) - dt*2.6);
-    const ground = heightAt(root.position.x, root.position.z), up = root.position.y - ground; this.blob.visible = up > -0.3 && up < 4 && !['climb', 'hang'].includes(anim); if (this.blob.visible) { this.blob.position.y = -up + 0.03; this.blob.scale.setScalar(0.85 * this.scale + up * 0.2); this.blob.material.opacity = 0.75 / (1 + up * 1.6); const g = gradAt(root.position.x, root.position.z, 0.3); v1.set(-g.gx, 1, -g.gz).normalize().applyAxisAngle(UP, -root.rotation.y); this.blob.quaternion.setFromUnitVectors(UP, v1); }
+    const ground = floor.feetAt(root.position.x, root.position.z, root.position.y), up = root.position.y - ground; this.blob.visible = up > -0.3 && up < 4 && !['climb', 'hang'].includes(anim); if (this.blob.visible) { this.blob.position.y = -up + 0.03; this.blob.scale.setScalar(0.85 * this.scale + up * 0.2); this.blob.material.opacity = 0.75 / (1 + up * 1.6); const g = floor.gradAt(root.position.x, root.position.z, 0.3, root.position.y); v1.set(-g.gx, 1, -g.gz).normalize().applyAxisAngle(UP, -root.rotation.y); this.blob.quaternion.setFromUnitVectors(UP, v1); }
   }
 
   // Feet meet uneven ground.
   plant() {
-    const r = this.root, k = this.scale; r.updateWorldMatrix(true, true); const f = V().set(Math.sin(r.rotation.y), 0, Math.cos(r.rotation.y)); let low = 0; const spots = [0, 1].map((i) => { const p = this.bones[KN[i]].localToWorld(V().set(0, -SHIN + 0.0, 0)); const h = heightAt(p.x, p.z) - r.position.y; low = Math.min(low, h); p.y += h; return { p, h }; });
+    const r = this.root, k = this.scale; r.updateWorldMatrix(true, true); const f = V().set(Math.sin(r.rotation.y), 0, Math.cos(r.rotation.y)); let low = 0; const spots = [0, 1].map((i) => { const p = this.bones[KN[i]].localToWorld(V().set(0, -SHIN + 0.0, 0)); const h = floor.feetAt(p.x, p.z, r.position.y) - r.position.y; low = Math.min(low, h); p.y += h; return { p, h }; });
     if (low < -0.02) { this.bones[HIPS].position.y += Math.max(-0.22, low) / k; r.updateWorldMatrix(true, true); }
     spots.forEach(({ p, h }, i) => { if (Math.abs(h) > 0.015 && Math.abs(h) < 0.5) this.reachFor(TH[i], KN[i], p, THIGH, SHIN, f); });
   }
@@ -240,7 +240,7 @@ export class Climber {
       p.forEach((q, i) => { v1.copy(q).sub(old[i]).multiplyScalar(0.992); if (v1.length() > 0.5) v1.setLength(0.5); old[i].copy(q); q.add(v1); q.y -= 22 * h * h; });
       for (let n = 0; n < 7; n++) {
         for (const [a, b, l, soft] of tie) { v1.copy(p[b]).sub(p[a]); const d = v1.length() || 1; v1.multiplyScalar(((d - l) / d) * 0.5 * soft); p[a].add(v1); p[b].sub(v1); }
-        p.forEach((q, i) => { const rad = (i < 7 ? (i === 2 ? 0.17 : 0.12) : 0.05) * k, g = heightAt(q.x, q.z) + rad; if (q.y < g && g - q.y < 3) { const gr = gradAt(q.x, q.z, 0.3); v2.set(-gr.gx, 1, -gr.gz).normalize(); q.addScaledVector(v2, (g - q.y) * v2.y); old[i].lerp(q, 0.09); } });
+        p.forEach((q, i) => { const rad = (i < 7 ? (i === 2 ? 0.17 : 0.12) : 0.05) * k, g = floor.feetAt(q.x, q.z, q.y) + rad; if (q.y < g && g - q.y < 3) { const gr = floor.gradAt(q.x, q.z, 0.3, q.y); v2.set(-gr.gx, 1, -gr.gz).normalize(); q.addScaledVector(v2, (g - q.y) * v2.y); old[i].lerp(q, 0.09); } });
       }
       v1.copy(r.position); v1.y += 0.3 * k; v1.sub(p[0]); const far = v1.length(); v1.multiplyScalar(far > 2.5 ? 1 : 0.07); p.forEach((q, i) => { q.add(v1); old[i].add(v1); });
     }

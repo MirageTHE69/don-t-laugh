@@ -112,6 +112,25 @@ export function music(dt, danger, mode = 'climb') {
 let hum = 0;
 
 export const sfx = {
+  // ---------- Level 2 ----------
+  thunder: (v = 1, late = 0) => { // a crack first, then the mountains answer
+    if (late < 0.25) { hiss(5200, 0.09, 0.9 * v, { at: late, to: 900, q: 0.5, send: 0.6 }); for (let i = 0; i < 4; i++) hiss(R(1800, 5200), 0.05, 0.5 * v, { at: late + 0.03 + i * R(0.03, 0.06), q: 0.8, send: 0.6 }); }
+    tone(92, 24, 1.1, 0.75 * v, { at: late, send: 0.6 }); hiss(330, 1.2, 1.5 * v, { at: late, type: 'lowpass', to: 60, send: 0.8 }); for (let i = 0; i < 5; i++) hiss(R(90, 210), R(0.7, 1.5), R(0.5, 1) * v, { at: late + 0.5 + i * R(0.3, 0.55), type: 'lowpass', to: 45, attack: 0.18, pan: R(-0.6, 0.6), send: 0.9 });
+  },
+  summon: () => { [33, 40, 45, 52].forEach((n, i) => tone(NOTE(n), NOTE(n) * 1.005, 2.7 - i * 0.2, 0.16, { type: 'sawtooth', at: i * 0.3, attack: 0.5, send: 0.7 })); hiss(240, 2.6, 0.7, { to: 3200, attack: 1.8, q: 0.7, send: 0.6 }); for (let i = 0; i < 6; i++) drum(0.35 + i * 0.08, i * 0.4); },
+  awake: () => { [57, 64, 69, 76].forEach((n) => tone(NOTE(n), NOTE(n), 1.9, 0.13, { type: 'sawtooth', attack: 0.02, send: 0.8 })); drum(0.9, 0); effort('a', 1.1, 1.5, 0.7, 0.4); },
+  unwear: () => { tone(420, 60, 0.9, 0.22, { send: 0.6 }); hiss(2600, 0.8, 0.25, { to: 200, send: 0.5 }); },
+  clank: (k = 1) => { [410, 1130, 1870, 2760].forEach((f, i) => tone(f / k, (f / k) * 0.99, 0.32 - i * 0.05, 0.13 / (i + 1), { type: 'triangle', attack: 0.002, send: 0.5 })); hiss(3400, 0.05, 0.35, { q: 2 }); },
+  throw: () => { effort('a', 1.3, 1.8, 0.2, 0.25); hiss(500, 0.34, 0.6, { to: 2400, attack: 0.06, q: 1.4 }); tone(120, 260, 0.3, 0.2); },
+  whirl: (pos) => { const [v, pan] = place(pos); hiss(620, 0.13, 0.55 * v, { attack: 0.05, to: 1150, q: 2.4, pan }); tone(88, 118, 0.13, 0.22 * v, { type: 'triangle', attack: 0.04, pan }); },
+  catch: () => { hiss(900, 0.07, 0.6, { type: 'lowpass' }); [310, 930, 1540].forEach((f, i) => tone(f, f * 0.985, 0.4 - i * 0.08, 0.16 / (i + 1), { attack: 0.002, send: 0.5 })); tone(130, 60, 0.16, 0.5); },
+  clang: () => { [265, 710, 1290, 2110, 3170].forEach((f, i) => tone(f, f * 0.99, 0.9 - i * 0.13, 0.2 / (i + 1), { attack: 0.002, send: 0.9 })); hiss(420, 0.25, 0.9, { type: 'lowpass', to: 90 }); },
+  charge: () => { tone(70, 290, 0.8, 0.2, { type: 'sawtooth', attack: 0.3, send: 0.4 }); for (let i = 0; i < 9; i++) hiss(R(3500, 7500), 0.03, 0.08 + i * 0.03, { at: 0.08 + i * R(0.07, 0.09), q: 3 }); },
+  fly: () => { effort('a', 1.2, 2, 0.35, 0.25); hiss(320, 1.5, 0.9, { to: 1700, attack: 0.12, q: 0.9, send: 0.4 }); tone(75, 210, 1.1, 0.35, { type: 'triangle', attack: 0.05 }); }, flyend: () => hiss(1300, 0.5, 0.22, { to: 400, attack: 0.1 }),
+  bounce: () => { tone(130, 520, 0.22, 0.5, { send: 0.25 }); tone(260, 890, 0.18, 0.16, { type: 'triangle', at: 0.03 }); hiss(400, 0.1, 0.5, { type: 'lowpass' }); effort('i', 1.5, 2.1, 0.22, 0.16); },
+  rune: (n = 1) => { [45, 52, 57, 60, 64].slice(0, n + 1).forEach((q, i) => { tone(NOTE(q), NOTE(q) * 1.002, 2.4, 0.16, { at: i * 0.12, attack: 0.03, send: 1 }); tone(NOTE(q) * 2.01, NOTE(q) * 2, 1.4, 0.06, { at: i * 0.12, attack: 0.03, send: 1 }); }); hiss(160, 1.3, 0.8, { type: 'lowpass', attack: 0.3 }); },
+  lostbell: (n = 1) => { const q = [69, 72, 74, 76, 79, 81][n % 6]; box(q, 0.13, 0); box(q + 7, 0.09, 0.1); box(q + 12, 0.07, 0.2); },
+  // ---------- both levels ----------
   webcast() {
     hiss(4200, .14, .32, { to: 650, q: 2 });
     tone(820, 185, .19, .18, { at: .025 });

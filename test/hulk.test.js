@@ -87,11 +87,10 @@ test('giant can grab a real village cliff and climb upward', async () => {
   const p=createPlayer();
   Object.assign(p,{giant:true,x:0,z:zOf(41),y:heightAt(0,zOf(41))});
   const climb=()=>step(p,{mx:0,mz:-1,climb:true,fwd:1,side:0},1/60);
-  for(let i=0;i<22;i++) climb();
-  assert.equal(p.mode,'climb');
-  const start = p.y;
-  for(let i=0;i<30;i++) climb();
-  assert.ok(p.giant && p.y>start+.25);
+  const start = p.y, modes = new Set();
+  for(let i=0;i<240;i++) { climb(); modes.add(p.mode); }
+  assert.ok(modes.has('climb'));
+  assert.ok(p.giant && p.y>start+2);
 });
 
 test('a punch connects once in front, launches the ghost and cancels on exit', () => {

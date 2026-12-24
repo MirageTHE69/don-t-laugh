@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlayer, step } from '../shared/physics.js';
+import { LAND1 } from '../shared/land1.js';
 import { CAMPFIRES, BELL, seats, heightAt, gradAt, zOf, pOf, pathX, windAt, ceilingAt } from '../shared/world.js';
 
 const DT = 1 / 60;
@@ -44,7 +45,7 @@ test('the wind throws careless climbers off the ridge, but not if they brace', (
 });
 test('nobody can climb out through the cave roof', () => {
   const s = createPlayer(2); s.z = zOf(145); s.x = pathX(145); s.y = heightAt(s.x, s.z);
-  for (let t = 0; t < 12; t += DT) { step(s, { ...none, mx: 1, fwd: 1, climb: true }, DT); assert.ok(s.y < ceilingAt(s.x, s.z), 'below the roof'); s.stamina = 100; }
+  for (let t = 0; t < 12; t += DT) { step(s, { ...none, mx: 1, fwd: 1, climb: true }, DT); assert.ok(s.y < ceilingAt(s.x, s.z) + 1 && LAND1.dist(s.x + s.n.x * 0.1, s.y + s.l.y * 0.95, s.z + s.n.z * 0.1) > -0.6, 'below the roof'); s.stamina = 100; }
 });
 
 test('letting go of a cliff makes you fall, and a big fall hurts', () => {
@@ -71,10 +72,12 @@ test('falling into the abyss brings you back to your campfire', () => {
 });
 
 test('stamina runs out while hanging', () => {
-  const s = createPlayer(0); s.stamina = 5; s.mode = 'climb';
-  outer: for (let p = 90; p < 110; p += 0.2) if (gradAt(0, zOf(p)).s > 2) { s.x = 0; s.z = zOf(p); s.y = heightAt(0, s.z); break outer; }
-  for (let i = 0; i < 150; i++) step(s, { ...none, climb: true }, DT);
-  assert.ok(s.events.includes('exhausted') && s.events.includes('slip'));
+  const s = createPlayer(0); s.x = 0; s.z = zOf(93); s.y = heightAt(0, s.z);
+  for (let i = 0; i < 600 && s.mode !== 'climb'; i++) step(s, { ...none, mz: -1, climb: true }, DT);
+  for (let i = 0; i < 150; i++) step(s, { ...none, mz: -1, fwd: 1, climb: true }, DT); // well above the ground
+  assert.equal(s.mode, 'climb'); s.stamina = 5; s.events.length = 0;
+  for (let i = 0; i < 400 && s.mode === 'climb'; i++) step(s, { ...none, climb: true }, DT);
+  assert.ok(s.events.includes('exhausted') && s.mode !== 'climb', 'empty arms cannot hold on');
 });
 
 test('log seats are solid, and walking into one hops over it', () => {

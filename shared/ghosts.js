@@ -1,5 +1,6 @@
 // Pip and the little ghosts. The server runs this for online rooms; the game runs it when you climb alone.
-import { heightAt, makeRng, CAMPFIRES, zOf, pOf, pathX, inCave, icicles } from './world.js';
+import { makeRng } from './world.js';
+import { ground as G } from './ground.js';
 import { WEB_RANGE } from './web.js';
 import { DAMAGE, PIP_HP, advanceLaunch, resolveSwings } from './combat.js';
 import { createFinale, stepFinale } from './finale.js';
@@ -8,23 +9,22 @@ export const ICE_FALL = 1.25; // seconds from the first crack to the ground
 export const HEARING = 42; // metres at full noise
 const LIGHT_RANGE = 9, LIGHT_CONE = Math.cos(0.5);
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-export const isSafe = (p) => CAMPFIRES.some((c) => Math.hypot(c.x - p.x, c.z - p.z) < 6 && Math.abs(c.y - p.y) < 4);
+export const isSafe = (p) => G.camps.some((c) => Math.hypot(c.x - p.x, c.z - p.z) < 6 && Math.abs(c.y - p.y) < 4);
 
 export function createHaunt(seed = 1) {
   const rng = makeRng(seed);
-  const at = (p, x) => ({ x, z: zOf(p), y: heightAt(x, zOf(p)) + 1 });
   return {
     rng, swings: new Map(), waves: [], time: 0, final: createFinale(makeRng(seed + 77)),
-    pip: { hp: PIP_HP, ...at(70, 0), yaw: 0, mode: 'sleep', t: 0, target: 0, cool: 0, quiet: 0, angle: rng() * 6.28, point: null },
-    ice: icicles.map(() => ({ mode: 'hang', t: 0 })),
-    minis: [30, 54, 78, 106, 137, 152, 196, 224].map((p) => { const h = at(p, pathX(p) + (rng() - 0.5) * (p > 125 && p < 215 ? 3 : 24)); return { hp: DAMAGE, ...h, home: h, yaw: 0, mode: 'drift', t: 0, target: 0, cool: 0, angle: rng() * 6.28 }; }),
+    pip: { hp: PIP_HP, ...G.start, yaw: 0, mode: 'sleep', t: 0, target: 0, cool: 0, quiet: 0, angle: rng() * 6.28, point: null },
+    ice: G.icicles.map(() => ({ mode: 'hang', t: 0 })),
+    minis: G.homes(rng).map((h) => { return { hp: DAMAGE, ...h, home: h, yaw: 0, mode: 'drift', t: 0, target: 0, cool: 0, angle: rng() * 6.28 }; }),
   };
 }
 function fly(g, to, speed, dt) {
   const dx = to.x - g.x, dy = to.y - g.y, dz = to.z - g.z, d = Math.hypot(dx, dy, dz);
   if (d > 0.01) { const k = Math.min(1, (speed * dt) / d); g.x += dx * k; g.y += dy * k; g.z += dz * k; }
   if (Math.hypot(dx, dz) > 0.05) g.yaw = Math.atan2(dx, dz);
-  const ground = heightAt(g.x, g.z) + 0.25;
+  G.free?.(g); const ground = G.heightAt(g.x, g.z, g.y) + 0.25;
   if (ground - g.y < 3) g.y = Math.max(g.y, ground); // ghosts drift straight through thick walls
   return d;
 }
@@ -33,10 +33,10 @@ const set = (g, mode, target = 0) => { g.mode = mode; g.target = target; g.t = 0
 // players: [{ id, x, y, z, look, light, noise (0 to 1), dead, jumping, pull }]. Returns what happened.
 export function stepHaunt(h, players, dt) {
   const events = []; h.time += dt;
-  const alive = players.filter((p) => !p.dead).map((p) => ({ ...p, safe: isSafe(p), echo: inCave(p.x, p.z) ? 1.5 : 1 }));
+  const alive = players.filter((p) => !p.dead).map((p) => ({ ...p, safe: isSafe(p), echo: G.inCave(p.x, p.z) ? 1.5 : 1 }));
 
   for (const g of [h.pip, ...h.minis]) advanceLaunch(g, dt);
-  stepFinale(h, players, alive, dt, events);
+  if (!G.wild) stepFinale(h, players, alive, dt, events);
   if (h.final.stage === 'ask') {
     h.swings.clear();
     h.waves.length = 0;
@@ -62,8 +62,8 @@ export function stepHaunt(h, players, dt) {
 
   // Noise shakes icicles loose.
   h.ice.forEach((c, i) => {
-    const at = icicles[i]; c.t += dt;
-    if (c.mode === 'hang') { if (alive.some((p) => p.noise > 0.3 && Math.hypot(p.x - at.x, p.z - at.z) < 1.5 + p.noise * 7 && p.y < at.y && inCave(p.x, p.z))) { c.mode = 'fall'; c.t = 0; events.push({ e: 'ice', i }); } }
+    const at = G.icicles[i]; c.t += dt;
+    if (c.mode === 'hang') { if (alive.some((p) => p.noise > 0.3 && Math.hypot(p.x - at.x, p.z - at.z) < 1.5 + p.noise * 7 && p.y < at.y && G.inCave(p.x, p.z))) { c.mode = 'fall'; c.t = 0; events.push({ e: 'ice', i }); } }
     else if (c.mode === 'fall') { if (c.t > ICE_FALL) { c.mode = 'gone'; c.t = 0; for (const p of alive) if (Math.hypot(p.x - at.x, p.z - at.z) < 1.15 && p.y < at.y) events.push({ e: 'icehit', id: p.id }); } }
     else if (c.t > 25) { c.mode = 'hang'; c.t = 0; }
   });
@@ -111,12 +111,12 @@ export function stepHaunt(h, players, dt) {
   const nearest = [...alive].sort((a, b) => dist(a, g) - dist(b, g))[0];
 
   if (g.mode === 'sleep') {
-    if (alive.some((p) => pOf(p.z) > 46 || (p.noise > 0.8 && !p.safe))) { set(g, 'watch'); g.cool = 4; events.push({ e: 'wake' }); }
+    if (alive.some((p) => G.wakes(p) || (p.noise > 0.8 && !p.safe))) { set(g, 'watch'); g.cool = 4; events.push({ e: 'wake' }); }
   } else if (g.mode === 'watch') {
     if (heard) { set(g, 'listen'); g.point = { x: heard.x, y: heard.y + 0.8, z: heard.z }; events.push({ e: 'heard', id: heard.id }); }
     else if (nearest) {
       g.angle += dt * 0.12; const x = nearest.x + Math.cos(g.angle) * 19, z = nearest.z + Math.sin(g.angle) * 19;
-      fly(g, { x, z, y: nearest.echo > 1 ? nearest.y + 2 : Math.max(nearest.y + 3, heightAt(x, z) + 1) }, dist(nearest, g) > 40 ? 14 : 3.2, dt); g.yaw = Math.atan2(nearest.x - g.x, nearest.z - g.z);
+      fly(g, { x, z, y: nearest.echo > 1 ? nearest.y + 2 : Math.max(nearest.y + 3, G.heightAt(x, z, nearest.y + 3) + 1) }, dist(nearest, g) > 40 ? 14 : 3.2, dt); g.yaw = Math.atan2(nearest.x - g.x, nearest.z - g.z);
     }
   } else if (g.mode === 'listen') {
     if (heard) g.point = { x: heard.x, y: heard.y + 0.8, z: heard.z };

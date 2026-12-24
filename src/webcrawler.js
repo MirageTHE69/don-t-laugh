@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { WEB_RANGE } from '../shared/web.js';
 
 let asset;
+const rock = new THREE.Object3D();
 const up = new THREE.Vector3(0, 1, 0);
 const thread = new THREE.CylinderGeometry(1, 1, 1, 6);
 const silk = new THREE.MeshBasicMaterial({ color: 0xdcfaff });
@@ -74,8 +75,9 @@ export class Webcrawler {
 // Only the physical scene is passed in. Skip hidden LODs, smoke, flames,
 // name labels, the sky and the shooter's own model.
 export class WebAim {
-  constructor(scenery) {
+  constructor(scenery, land = null) {
     this.scenery = scenery;
+    this.land = land; // the rock itself, asked directly instead of through its triangles
     this.ray = new THREE.Raycaster();
     this.ray.layers.enableAll();
   }
@@ -88,8 +90,12 @@ export class WebAim {
       });
     }
     // A branch on the anchored tree can pass through the strand as we swing.
-    return this.ray.intersectObjects(meshes, false).find(hit =>
+    const hit = this.ray.intersectObjects(meshes, false).find(hit =>
       !skipTree || hit.object.userData.trees?.[hit.instanceId] !== skipTree);
+    if (!this.land) return hit;
+    const { origin: o, direction: d } = this.ray.ray, far = Math.min(this.ray.far, hit?.distance ?? Infinity);
+    const t = this.land.cast(o.x, o.y, o.z, d.x, d.y, d.z, far, skipTree === undefined ? .02 : -.06);
+    return t >= 0 && t < far ? { distance: t, point: this.ray.ray.at(t, vec()), object: rock } : hit;
   }
 
   // Use the actual centre pixel. A second ray from the climber prevents
@@ -138,6 +144,6 @@ export class WebAim {
     this.ray.near = .05;
     this.ray.far = dir.length() - .24;
     this.ray.set(start, dir.normalize());
-    return !this.trace(this.scenery, this.tree);
+    return !this.trace(this.scenery, this.tree ?? null);
   }
 }

@@ -6,9 +6,13 @@ import { randomInt } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { heightAt } from '../shared/world.js';
+import { ground, useGround } from '../shared/ground.js';
+import { ground2 } from '../shared/ground2.js';
+import { createQuest, find, packQuest } from '../shared/quest2.js';
+import { LAND2 } from '../shared/rock.js';
+import { BOLT, HAMMER, Thunder, inBolt } from '../shared/thor.js';
 import { packFinale } from '../shared/finale.js';
-import { startPunch, PUNCH_TIME, smash, CHARGE_MS, POWER_COST, RESET, swingStart, nextCut, recovery, startSwing } from '../shared/combat.js';
+import { startPunch, PUNCH_TIME, smash, CHARGE_MS, POWER_COST, RESET, strike, swingStart, nextCut, recovery, startSwing } from '../shared/combat.js';
 import { validPoint } from '../shared/web.js';
 import { advanceMask, tossMask, withinReach } from '../shared/mask.js';
 import { SWORD, canCarry } from '../shared/backpack.js';
@@ -50,6 +54,9 @@ export function startServer(port = 8787, host) {
 
   const send = (ws, m) => { if (ws.readyState === 1 && ws.bufferedAmount < 256e3) ws.send(JSON.stringify(m)); };
   const all = (room, m, except) => { for (const p of room.players.values()) if (p !== except) send(p.ws, m); };
+  // Ghosts and blows ask the ground of the level this room is playing.
+  const within = (room, f) => { if (room?.level !== 2) return f(); useGround(room.ground); try { return f(); } finally { useGround(null); } };
+  const ghostsOf = (room) => [room.haunt.pip, ...room.haunt.minis];
   const card = (p) => ({ id: p.id, name: p.name, char: p.char, slot: p.slot, s: p.s });
 
   function giveMask(room, owner) {
@@ -64,7 +71,7 @@ export function startServer(port = 8787, host) {
     room.haunt.waves = room.haunt.waves.filter(w => w.id !== player.id);
     room.players.delete(player.id); ws.room = ws.player = null; ws.since = Date.now();
     all(room, { t: 'left', id: player.id });
-    if (room.mask.owner === player.id || room.mask.drop?.from === player.id)
+    if (room.level === 1 && (room.mask.owner === player.id || room.mask.drop?.from === player.id))
       giveMask(room, room.players.keys().next().value);
     if (!room.players.size) room.emptySince = Date.now();
   }
@@ -77,7 +84,7 @@ export function startServer(port = 8787, host) {
     all(room, { t: 'joined', p: card(player) });
     if (!room.players.size) room.mask = { owner:player.id };
     room.players.set(player.id, player); room.emptySince = 0;
-    send(ws, { t: 'welcome', mask:room.mask, id: player.id, slot, code: room.code, ice: ICE, players: [...room.players.values()].filter((p) => p !== player).map(card) });
+    send(ws, { t: 'welcome', level: room.level, ...(room.quest && { quest: packQuest(room.quest) }), mask:room.mask, id: player.id, slot, code: room.code, ice: ICE, players: [...room.players.values()].filter((p) => p !== player).map(card) });
   }
   // Only accept a live actor near the reported hit in this room. Allow for
   // interpolation while the target is moving at reel speed.
@@ -97,7 +104,15 @@ export function startServer(port = 8787, host) {
     const players = [...ws.room.players.values()].filter(q => q.s).map(({ id, s }) =>
       ({ id, x:s[0], y:s[1], z:s[2], dead:s[4] === 'dead' }));
     const events = smash(ws.room.haunt, players.find(q => q.id === ws.player.id), players, drop);
+    if (ws.player.thor) lightning(ws, { x: ws.player.s[0], y: ws.player.s[1], z: ws.player.s[2] }, 1.3, events);
     all(ws.room, {t:'smash', events});
+  }
+
+  // Thor's lightning: everybody sees it, and every ghost close to it is hit.
+  function lightning(ws, p, power, events = []) {
+    ghostsOf(ws.room).forEach((g, i) => { if (inBolt(g, p, BOLT.radius * power)) strike(g, i, ws.player.id, true, p, events, BOLT.damage); });
+    all(ws.room, { t: 'bolt', id: ws.player.id, ...p, power }, ws.player);
+    return events;
   }
 
   // Calculate power from airborne snapshots, never a client-supplied damage value.
@@ -106,13 +121,14 @@ export function startServer(port = 8787, host) {
     const now = Date.now();
     const paid = prev?.[6] >= POWER_COST && prev[6] - p.s[6] >= POWER_COST - 1;
     if (now - p.webAt > 600) { p.peak = null; p.diving = false; }
-    if (p.giant && ['jump','fall'].includes(anim)) {
+    const heavy = p.giant || p.thor > 1;
+    if (heavy && ['jump','fall'].includes(anim)) {
       p.peak = Math.max(p.peak ?? y, y);
       p.diving = m.diving === true && (p.diving || paid);
       return;
     }
-    if (p.giant && m.impact === true && p.peak != null && (p.diving || paid) &&
-        ['idle','walk','run','brace'].includes(anim) && Math.abs(y-heightAt(x,z)) < .45 &&
+    if (heavy && m.impact === true && p.peak != null && (p.diving || paid) &&
+        ['idle','walk','run','brace'].includes(anim) && Math.abs(y-ground.heightAt(x,z,y)) < .45 &&
         now - (p.smashAt || 0) >= 400) {
       p.smashAt = now;
       sendSmash(ws, p.peak-y);
@@ -124,7 +140,12 @@ export function startServer(port = 8787, host) {
       if (rooms.size >= MAX_ROOMS) return send(ws, { t: 'error', msg: 'The server is full. Try again soon.' });
       leave(ws);
       let code; do { code = Array.from({ length: 5 }, () => LETTERS[randomInt(LETTERS.length)]).join(''); } while (rooms.has(code));
-      const room = { code, players: new Map(), emptySince: 0, haunt: createHaunt(randomInt(1e9)), at: Date.now() };
+      const room = { code, level: m.level === 2 ? 2 : 1, players: new Map(), emptySince: 0, at: Date.now() };
+      if (room.level === 2) {
+        room.quest = createQuest(m.quest);
+        room.ground = ground2(() => { const l = [...room.players.values()].filter(p => p.s).map(({ s }) => ({ x: s[0], y: s[1], z: s[2] })); return l.length ? l : [LAND2.camps[room.quest.camp]]; });
+      }
+      room.haunt = within(room, () => createHaunt(randomInt(1e9)));
       rooms.set(code, room); enter(ws, room, m);
     },
     join(ws, m) {
@@ -136,7 +157,7 @@ export function startServer(port = 8787, host) {
     leave,
     mask(ws, m) {
       const {room,player:p}=ws;
-      if (!p?.s || p.giant || !canCarry(p.s[4]) || room.haunt.final.stage!=='ring') return;
+      if (!p?.s || room.level === 2 || p.giant || !canCarry(p.s[4]) || room.haunt.final.stage!=='ring') return;
       const {owner,drop}=room.mask;
       if (m.action==='take' && drop?.landed && withinReach(drop,p.s[0],p.s[1],p.s[2])) {
         giveMask(room,p.id);
@@ -150,13 +171,18 @@ export function startServer(port = 8787, host) {
     s(ws, m) {
       if (!ws.player || !Array.isArray(m.s) || m.s.length !== 9) return;
       const [x, y, z, yaw, anim, light, stamina, noise, look] = m.s;
-      if (![x, y, z, yaw, stamina, noise, look].every(Number.isFinite) || Math.abs(x) > 500 || Math.abs(y) > 2000 || Math.abs(z) > 500 || !ANIMS.includes(anim)) return;
+      if (![x, y, z, yaw, stamina, noise, look].every(Number.isFinite) || Math.abs(x) > 500 || Math.abs(y) > 2000 || Math.abs(z) > (ws.room.level === 2 ? 900 : 500) || !ANIMS.includes(anim)) return;
       const previous = ws.player.s;
       ws.player.s = [x, y, z, yaw, anim, light ? 1 : 0, Math.max(0, Math.min(100, Math.round(stamina))), Math.max(0, Math.min(1, noise)), look];
       const giant = m.giant === true && anim !== 'dead';
       if (giant !== !!ws.player.giant) ws.player.charging = null;
       ws.player.giant = giant;
-      ws.player.masked = !giant && m.masked === true && ws.room.mask.owner === ws.player.id;
+      // Level 2 only: 1 the armour is coming, 2 you are Thor, 3 the hammer pulls you through the air.
+      const thor = ws.room.level === 2 && !giant && anim !== 'dead' && [1, 2, 3].includes(m.thor) ? m.thor : 0;
+      if (!thor && ws.player.thor) { ws.player.charging = null; ws.player.thunder = null; }
+      ws.player.thor = thor;
+      ws.player.hold = ws.room.level === 2 && ['climb','hang'].includes(anim) && Array.isArray(m.hold) && m.hold.length === 6 && m.hold.every(v => Number.isFinite(v) && Math.abs(v) <= 1.01) ? m.hold : null;
+      ws.player.masked = !giant && !thor && m.masked === true && (ws.room.level === 2 || ws.room.mask.owner === ws.player.id);
       const a = m.anchor;
       ws.player.anchor = ws.player.masked && validPoint(a, x, y, z, 1)
         ? { x: a.x, y: a.y, z: a.z } : null;
@@ -169,14 +195,14 @@ export function startServer(port = 8787, host) {
         if (!giant || !['idle','walk','run'].includes(anim) || !ws.room.haunt.swings.get(ws.player.id)?.hand)
           ws.room.haunt.swings.delete(ws.player.id);
         ws.player.stage = -1;
-        if (!giant || !['idle','walk','run'].includes(anim)) ws.player.charging = null;
+        if (!(giant || thor > 1) || !['idle','walk','run'].includes(anim)) ws.player.charging = null;
       }
     },
     charge(ws, m) {
       const p = ws.player;
       if (!p) return;
       if (!m.active) p.charging = null;
-      else if ((p.s?.[9] === SWORD || (p.giant && ['idle','walk','run'].includes(p.s[4]))) && p.s[6] >= POWER_COST && ws.room.haunt.final.stage === 'ring')
+      else if ((p.s?.[9] === SWORD || ((p.giant || p.thor > 1) && ['idle','walk','run'].includes(p.s[4]))) && (p.thor || p.s[6] >= POWER_COST) && ws.room.haunt.final.stage === 'ring')
         p.charging = Date.now();
     },
     smash(ws) {
@@ -216,6 +242,31 @@ export function startServer(port = 8787, host) {
       p.stage = stage;
       all(ws.room, { t: 'attack', id: p.id, stage }, p);
     },
+    // ---------- Level 2 ----------
+    bolt(ws, m) {
+      const p = ws.player, now = Date.now();
+      if (!p?.thor || ![m.x, m.y, m.z, m.power].every(Number.isFinite) || now - (p.boltAt || 0) < 600 ||
+          Math.hypot(m.x - p.s[0], m.y - p.s[1], m.z - p.s[2]) > BOLT.range + 15) return;
+      p.boltAt = now; p.charging = null;
+      const e = lightning(ws, { x: m.x, y: m.y, z: m.z }, Math.max(.5, Math.min(1.5, m.power)));
+      if (e.length) all(ws.room, { t: 'smash', events: e });
+    },
+    hammer(ws, m) {
+      const p = ws.player, { from, dir } = m;
+      if (!(p?.thor > 1) || ![from, dir].every(v => v && [v.x, v.y, v.z].every(Number.isFinite)) || !(Math.hypot(dir.x, dir.y, dir.z) > .1) ||
+          Math.hypot(from.x - p.s[0], from.y - p.s[1], from.z - p.s[2]) > 6) return;
+      p.thunder ??= Object.assign(new Thunder(), { owned: true, on: true });
+      if (!p.thunder.throwHammer(from, dir)) return;
+      all(ws.room, { t: 'hammer', id: p.id, from: { x: from.x, y: from.y, z: from.z }, dir: { x: dir.x, y: dir.y, z: dir.z } }, p);
+    },
+    find(ws, m) {
+      const { room, player: p } = ws, now = Date.now();
+      if (!room?.quest || !p.s) return;
+      if (m.k === 'ring') { if (now - (room.rungAt || 0) < 4000) return; }
+      if (!find(room.quest, { x: p.s[0], y: p.s[1], z: p.s[2] }, m.k, m.i)) return;
+      if (m.k === 'ring') room.rungAt = now;
+      all(room, { t: 'found', k: m.k, i: m.i, by: p.id }, p);
+    },
     laugh(ws) {
       if (!ws.player || Date.now() - ws.player.laughAt < 1200) return;
       ws.player.laughAt = Date.now(); all(ws.room, { t: 'laugh', id: ws.player.id }, ws.player);
@@ -244,7 +295,7 @@ export function startServer(port = 8787, host) {
     ws.on('message', (raw) => {
       if (--ws.tokens < 0) return; // flooding
       let m; try { m = JSON.parse(raw); } catch { return; }
-      if (m && typeof m.t === 'string' && Object.hasOwn(handlers, m.t)) handlers[m.t](ws, m);
+      if (m && typeof m.t === 'string' && Object.hasOwn(handlers, m.t)) within(ws.room, () => handlers[m.t](ws, m));
     });
   });
 
@@ -263,20 +314,27 @@ export function startServer(port = 8787, host) {
         }
         for (const p of ps) {
           if (!p.target) continue;
-          if (now - p.webAt > 250 || !webTarget(room, p, p.target)) p.target = p.anchor = null;
+          if (now - p.webAt > 250 || !within(room, () => webTarget(room, p, p.target))) p.target = p.anchor = null;
         }
-        const events = stepHaunt(room.haunt, ps.map(({ id, laughAt, s, target, giant }) => ({
+        const events = within(room, () => stepHaunt(room.haunt, ps.map(({ id, laughAt, s, target, giant }) => ({
           ghost: target?.ghost,
           id, giant: giant && ['idle','walk','run'].includes(s[4]), armed: s[9] === SWORD, x: s[0], y: s[1], z: s[2], yaw: s[3], dead: s[4] === 'dead', jumping: s[4] === 'jump', pull: s[4] === 'pull', light: s[5], noise: now - laughAt < 1200 ? 1 : s[7], look: s[8],
-        })), dt);
+        })), dt));
+        for (const p of ps) if (p.thunder?.hammer) {
+          p.thunder.events.length = 0;
+          const h = p.thunder.hammer, hit = p.thunder.stepHammer(dt, { x: p.s[0], y: p.s[1] + 1.1, z: p.s[2] }, LAND2.cast, ghostsOf(room));
+          within(room, () => { for (const i of hit) strike(ghostsOf(room)[i], i, p.id, true, { x: h.x - h.dx * 2, y: h.y - 1, z: h.z - h.dz * 2 }, events, HAMMER.damage); });
+        }
         all(room, { t: 'w', p: ps.map(p => {
-          if (p.charging && (now - p.charging > CHARGE_MS + 1500 || p.s[6] < POWER_COST || room.haunt.final.stage !== 'ring')) p.charging = null;
+          if (p.charging && (now - p.charging > CHARGE_MS + 1500 || (!p.thor && p.s[6] < POWER_COST) || room.haunt.final.stage !== 'ring')) p.charging = null;
           const row = [p.id, ...p.s];
           if (p.charging) row[11] = Math.min(1, (now - p.charging) / CHARGE_MS);
           if (p.masked) { row[12] = true; row[13] = p.anchor; }
           if (p.target?.player) row[14] = p.target.player;
           if (p.giant) row[15] = true;
           if (p.diving) row[16] = true;
+          if (p.thor) row[17] = p.thor;
+          if (p.hold) row[18] = p.hold;
           return row;
         }), g: packHaunt(room.haunt), f: packFinale(room.haunt), ...(events.length && { e: events }) });
       }
